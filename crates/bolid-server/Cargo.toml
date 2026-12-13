@@ -19,6 +19,7 @@ bolid-patch.workspace = true
 bolid-rdf.workspace = true
 bolid-storage.workspace = true
 bolid-vocab.workspace = true
+bolid-wac.workspace = true
 httpdate.workspace = true
 oxrdf.workspace = true
 clap.workspace = true
@@ -32,6 +33,7 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 bolid-auth = { workspace = true, features = ["testing"] }
+bolid-ldp.workspace = true
 serde_json.workspace = true
 http-body-util.workspace = true
 tempfile.workspace = true

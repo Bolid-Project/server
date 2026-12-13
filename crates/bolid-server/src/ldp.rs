@@ -1,24 +1,33 @@
-//! Request handling for LDP resources (Solid Protocol §4 and §5).
+//! Request handling for LDP resources (Solid Protocol §4 and §5), authorized
+//! with Web Access Control.
 //!
-//! There is no access control yet: every request is treated as allowed.
+//! Each handler checks the access modes its operation needs before it
+//! reveals anything about the target. A missing target is reported as 404
+//! only to callers who may read it; others get the same 401 or 403 they
+//! would get if it existed.
 
+use axum::Extension;
 use axum::body::{Body, Bytes};
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
+use bolid_auth::Credentials;
 use bolid_ldp::conditional::{self, Precondition};
 use bolid_ldp::container::{self, Member};
-use bolid_ldp::{ResourcePath, accept, headers as ldp_headers, slug};
+use bolid_ldp::{AuxiliaryKind, ResourcePath, accept, headers as ldp_headers, slug};
 use bolid_patch::{Patch, PatchError};
 use bolid_rdf::{Document, Format};
 use bolid_storage::{DeleteOutcome, DocumentMeta, Entry, StoreError, WriteOutcome};
-use bolid_vocab::{ldp, pim};
+use bolid_vocab::{acl, ldp, pim};
+use bolid_wac::{Access, Modes, Requester, Wac};
 use oxrdf::{Dataset, QuadRef};
 
 use crate::AppState;
+use crate::wac::{StoreAcls, default_graph, requester};
 
 pub async fn handle(
     State(state): State<AppState>,
+    credentials: Option<Extension<Credentials>>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
@@ -28,28 +37,41 @@ pub async fn handle(
         Ok(path) => path,
         Err(e) => return error(StatusCode::BAD_REQUEST, &format!("invalid path: {e}")),
     };
+    let credentials = credentials.map_or(Credentials::Anonymous, |Extension(c)| c);
+    let caller = Caller {
+        who: requester(&credentials, &headers),
+    };
     let lock = state.lock.clone();
+    // Authorization runs under the same lock as the operation, so an ACL
+    // cannot change between the check and the access.
     let result = match method {
         Method::GET | Method::HEAD => {
             let _read = lock.read().await;
-            get(&state, &method, &path, &headers).await
+            match caller.require(&state, &path, Modes::READ).await {
+                Ok(access) => get(&state, &method, &path, &headers).await.map(|mut r| {
+                    // server-wac-allow
+                    set(r.headers_mut(), WAC_ALLOW, &access.header_value());
+                    r
+                }),
+                Err(e) => Err(e),
+            }
         }
         Method::PUT => {
             let _write = lock.write().await;
-            put(&state, &path, &headers, body).await
+            put(&state, &caller, &path, &headers, body).await
         }
         Method::POST => {
             let _write = lock.write().await;
-            post(&state, &path, &headers, body).await
+            post(&state, &caller, &path, &headers, body).await
         }
         Method::DELETE => {
             let _write = lock.write().await;
-            delete(&state, &path, &headers).await
+            delete(&state, &caller, &path, &headers).await
         }
         Method::OPTIONS => Ok(options(&state, &path)),
         Method::PATCH => {
             let _write = lock.write().await;
-            patch(&state, &path, &headers, body).await
+            patch(&state, &caller, &path, &headers, body).await
         }
         _ => Ok(method_not_allowed(&state, &path)),
     };
@@ -60,6 +82,54 @@ pub async fn handle(
         add_resource_headers(response.headers_mut(), &state, &path);
     }
     response
+}
+
+const WAC_ALLOW: header::HeaderName = header::HeaderName::from_static("wac-allow");
+
+/// Who is asking, as WAC sees it.
+struct Caller<'a> {
+    who: Requester<'a>,
+}
+
+impl Caller<'_> {
+    /// Modes granted on `path` to the caller and to the public.
+    async fn access(&self, state: &AppState, path: &ResourcePath) -> Result<Access, Failure> {
+        let acls = StoreAcls {
+            store: &state.store,
+            base_url: &state.base_url,
+        };
+        Ok(Wac::new(&acls, &state.base_url, &state.wac)
+            .access(path, &self.who)
+            .await?)
+    }
+
+    /// Fails with 401 or 403 unless the caller has all of `needed` on `path`.
+    async fn require(
+        &self,
+        state: &AppState,
+        path: &ResourcePath,
+        needed: Modes,
+    ) -> Result<Access, Failure> {
+        let access = self.access(state, path).await?;
+        self.check(state, &access, needed)?;
+        Ok(access)
+    }
+
+    fn check(&self, state: &AppState, access: &Access, needed: Modes) -> Result<(), Failure> {
+        if access.user.contains(needed) {
+            Ok(())
+        } else if self.who.webid.is_some() {
+            Err(Failure::Forbidden)
+        } else {
+            Err(Failure::Unauthenticated(state.base_url.clone()))
+        }
+    }
+
+    /// A missing target is only reported to callers who may read it.
+    fn check_absent(&self, state: &AppState, access: &Access) -> Result<Response, Failure> {
+        self.check(state, access, Modes::READ)?;
+        Ok(error(StatusCode::NOT_FOUND, "not found"))
+    }
 }
 
 async fn get(
@@ -239,16 +309,28 @@ fn check_rdf(content_type: &str, body: &[u8], iri: &str) -> Option<Response> {
 
 async fn put(
     state: &AppState,
+    caller: &Caller<'_>,
     path: &ResourcePath,
     request: &HeaderMap,
     body: Bytes,
 ) -> Result<Response, Failure> {
+    let store = &state.store;
+    let current = current_etags(state, path, request).await?;
+    // server-update-operation / server-create-operation: replacing needs
+    // Write, creating needs Append (which Write implies).
+    let needed = if current.is_some() {
+        Modes::WRITE
+    } else {
+        Modes::APPEND
+    };
+    caller.require(state, path, needed).await?;
     let Some(content_type) = content_type(request) else {
         return Ok(missing_content_type());
     };
-    let store = &state.store;
-    let current = current_etags(state, path, request).await?;
     if let Some(r) = check_preconditions(&Method::PUT, request, current.as_deref()) {
+        return Ok(r);
+    }
+    if let Some(r) = check_acl_write(state, path, Some(&content_type)).await? {
         return Ok(r);
     }
 
@@ -285,6 +367,14 @@ async fn put(
     if let Some(r) = check_rdf(&content_type, &body, &path.to_iri(&state.base_url)) {
         return Ok(r);
     }
+    if is_root_acl(path) {
+        let format = Format::from_media_type(&content_type).expect("checked by check_acl_write");
+        let document = bolid_rdf::parse(&body, format, &path.to_iri(&state.base_url))
+            .map_err(|e| Failure::Rdf(path.to_string(), e))?;
+        if let Some(r) = check_root_acl(state, &document) {
+            return Ok(r);
+        }
+    }
     let (outcome, meta) = store.put_document(path, &content_type, body).await?;
     let status = match outcome {
         WriteOutcome::Created => StatusCode::CREATED,
@@ -302,18 +392,19 @@ async fn put(
 
 async fn post(
     state: &AppState,
+    caller: &Caller<'_>,
     path: &ResourcePath,
     request: &HeaderMap,
     body: Bytes,
 ) -> Result<Response, Failure> {
     let store = &state.store;
     let current = current_etags(state, path, request).await?;
+    let access = caller.access(state, path).await?;
     if current.is_none() {
-        return Ok(error(
-            StatusCode::NOT_FOUND,
-            "the target container does not exist",
-        ));
+        return caller.check_absent(state, &access);
     }
+    // server-create-operation: adding a member appends to the container.
+    caller.check(state, &access, Modes::APPEND)?;
     if !path.is_container() {
         return Ok(method_not_allowed(state, path));
     }
@@ -358,6 +449,7 @@ async fn post(
 /// target is created as Turtle, with its intermediate containers.
 async fn patch(
     state: &AppState,
+    caller: &Caller<'_>,
     path: &ResourcePath,
     request: &HeaderMap,
     body: Bytes,
@@ -365,6 +457,28 @@ async fn patch(
     let Some(content_type) = content_type(request) else {
         return Ok(missing_content_type());
     };
+    let iri = path.to_iri(&state.base_url);
+    let patch = match Patch::parse(&content_type, &body, &iri) {
+        Ok(patch) => patch,
+        Err(e) => return Ok(patch_error(&e)),
+    };
+    // Solid Protocol §5.3.1: inserting needs Append; conditions and
+    // deletions need Read; deleting needs Write.
+    let effects = patch.effects();
+    let mut needed = Modes::NONE;
+    if effects.reads {
+        needed |= Modes::READ;
+    }
+    if effects.inserts {
+        needed |= Modes::APPEND;
+    }
+    if effects.deletes {
+        needed |= Modes::WRITE;
+    }
+    if needed.is_empty() {
+        needed = Modes::APPEND;
+    }
+    caller.require(state, path, needed).await?;
     if path.is_container() {
         // Containers have no stored description yet, only server-managed
         // containment (server-protect-containment).
@@ -373,14 +487,12 @@ async fn patch(
             "containers cannot be patched: their containment triples are managed by the server",
         ));
     }
-    let iri = path.to_iri(&state.base_url);
-    let patch = match Patch::parse(&content_type, &body, &iri) {
-        Ok(patch) => patch,
-        Err(e) => return Ok(patch_error(&e)),
-    };
 
     let current = current_etags(state, path, request).await?;
     if let Some(r) = check_preconditions(&Method::PATCH, request, current.as_deref()) {
+        return Ok(r);
+    }
+    if let Some(r) = check_acl_write(state, path, None).await? {
         return Ok(r);
     }
     let (stored_type, format, mut document) = match state.store.get(path).await? {
@@ -417,6 +529,11 @@ async fn patch(
             &format!("{format} documents cannot hold named graphs"),
         ));
     }
+    if is_root_acl(path) {
+        if let Some(r) = check_root_acl(state, &document) {
+            return Ok(r);
+        }
+    }
     let bytes =
         bolid_rdf::serialize(&document, format).map_err(|e| Failure::Rdf(path.to_string(), e))?;
     let (outcome, meta) = state
@@ -449,6 +566,7 @@ fn patch_error(e: &PatchError) -> Response {
 
 async fn delete(
     state: &AppState,
+    caller: &Caller<'_>,
     path: &ResourcePath,
     request: &HeaderMap,
 ) -> Result<Response, Failure> {
@@ -456,6 +574,32 @@ async fn delete(
         return Ok(method_not_allowed(state, path));
     }
     let current = current_etags(state, path, request).await?;
+    let access = caller.access(state, path).await?;
+    if current.is_none() {
+        return caller.check_absent(state, &access);
+    }
+    // server-delete-operation: Write on the resource and on its container.
+    // An auxiliary resource is not a member of the container; deleting an
+    // ACL resource needs Control on its subject, which `access` reflects.
+    // Deleting a container also needs Read on it, since the answer (409 if
+    // it has members) tells whether it is empty.
+    let needed = if path.is_container() {
+        Modes::WRITE | Modes::READ
+    } else {
+        Modes::WRITE
+    };
+    caller.check(state, &access, needed)?;
+    if path.auxiliary_kind().is_none() {
+        if let Some(parent) = path.parent() {
+            caller.require(state, &parent, Modes::WRITE).await?;
+        }
+    }
+    if is_root_acl(path) {
+        return Ok(error(
+            StatusCode::CONFLICT,
+            "the root container's ACL cannot be deleted",
+        ));
+    }
     if let Some(r) = check_preconditions(&Method::DELETE, request, current.as_deref()) {
         return Ok(r);
     }
@@ -484,6 +628,19 @@ fn add_resource_headers(h: &mut HeaderMap, state: &AppState, path: &ResourcePath
     for link in ldp_headers::links(&state.base_url, path) {
         if let Ok(v) = HeaderValue::from_str(&link) {
             h.append(header::LINK, v);
+        }
+    }
+    if path.auxiliary_kind() == Some(AuxiliaryKind::Acl) {
+        // server-link-condition: every ACL resource can be an effective one.
+        for condition in bolid_wac::SUPPORTED_CONDITIONS {
+            let link = format!(
+                "<{}>; rel=\"{}\"",
+                condition.as_str(),
+                acl::CONDITION.as_str()
+            );
+            if let Ok(v) = HeaderValue::from_str(&link) {
+                h.append(header::LINK, v);
+            }
         }
     }
     h.insert(
@@ -591,6 +748,52 @@ fn check_preconditions(
     }
 }
 
+fn is_root_acl(path: &ResourcePath) -> bool {
+    path.auxiliary_kind() == Some(AuxiliaryKind::Acl)
+        && path.subject_of_auxiliary().is_some_and(|s| s.is_root())
+}
+
+/// Checks a write to an ACL resource: it must be RDF (when the media type
+/// is known) and belong to a resource that exists.
+async fn check_acl_write(
+    state: &AppState,
+    path: &ResourcePath,
+    content_type: Option<&str>,
+) -> Result<Option<Response>, Failure> {
+    if path.auxiliary_kind() != Some(AuxiliaryKind::Acl) {
+        return Ok(None);
+    }
+    if content_type.is_some_and(|t| Format::from_media_type(t).is_none()) {
+        return Ok(Some(error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "an ACL resource must be an RDF document",
+        )));
+    }
+    let subject = path
+        .subject_of_auxiliary()
+        .expect("ACL paths have a subject");
+    if state.store.get(&subject).await?.is_none() {
+        return Ok(Some(error(
+            StatusCode::NOT_FOUND,
+            "the resource this ACL would belong to does not exist",
+        )));
+    }
+    Ok(None)
+}
+
+/// The root ACL must keep an Authorization granting Control
+/// (server-root-container-acl-authorization-control), or the pod would be
+/// locked for good.
+fn check_root_acl(state: &AppState, document: &Document) -> Option<Response> {
+    let root = ResourcePath::root().to_iri(&state.base_url);
+    (!bolid_wac::grants_control(&default_graph(document), &root)).then(|| {
+        error(
+            StatusCode::CONFLICT,
+            "the root container's ACL must grant acl:Control on the root to some agent",
+        )
+    })
+}
+
 fn declares_container(request: &HeaderMap) -> bool {
     let links: Vec<&str> = request
         .get_all(header::LINK)
@@ -629,6 +832,14 @@ enum Failure {
     /// A stored document could not be converted to the negotiated format.
     #[error("cannot convert {0}: {1}")]
     Rdf(String, bolid_rdf::RdfError),
+    #[error(transparent)]
+    Wac(#[from] bolid_wac::WacError),
+    /// The authenticated caller lacks the access modes needed.
+    #[error("forbidden")]
+    Forbidden,
+    /// An anonymous caller lacks the access modes needed; carries the realm.
+    #[error("authentication required")]
+    Unauthenticated(String),
 }
 
 impl IntoResponse for Failure {
@@ -636,6 +847,8 @@ impl IntoResponse for Failure {
         match self {
             Failure::Store(StoreError::Conflict(msg)) => error(StatusCode::CONFLICT, &msg),
             Failure::Store(StoreError::NameTooLong(msg)) => error(StatusCode::URI_TOO_LONG, &msg),
+            Failure::Forbidden => error(StatusCode::FORBIDDEN, "access denied"),
+            Failure::Unauthenticated(realm) => crate::auth::challenge(&realm, None),
             other => {
                 tracing::error!(error = %other, "request failed");
                 error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")

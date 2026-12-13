@@ -34,7 +34,8 @@ fn bolid(args: &[&str]) -> Command {
         .env_remove("BOLID_BASE_URL")
         .env_remove("BOLID_LOG")
         .env_remove("BOLID_LOG_FORMAT")
-        .env_remove("BOLID_STORAGE_ROOT");
+        .env_remove("BOLID_STORAGE_ROOT")
+        .env_remove("BOLID_OWNER");
     cmd
 }
 
@@ -88,6 +89,7 @@ fn serves_root_from_config_file_and_stops_on_sigterm() {
         &format!(
             "[server]\nbind = \"127.0.0.1:{port}\"\nbase_url = \"http://pod.test\"\n\n\
              [storage]\nroot = {storage:?}\n\n\
+             [access]\nowner = \"https://alice.example/profile#me\"\n\n\
              [log]\nfilter = \"warn\"\n"
         ),
     );
@@ -114,12 +116,14 @@ fn serves_root_from_config_file_and_stops_on_sigterm() {
             Err(e) => panic!("bolid never answered on port {port}: {e}"),
         }
     };
-    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    // The pod belongs to its owner: an anonymous request must authenticate.
     // The base URL from the file is normalized to end with a slash.
+    assert!(response.starts_with("HTTP/1.1 401"), "{response}");
     assert!(
-        response.contains("<http://pod.test/> a ldp:BasicContainer"),
+        response.contains("DPoP realm=\"http://pod.test/\""),
         "{response}"
     );
+    assert!(storage.join(".acl").is_file(), "the root ACL was written");
 
     let status = Command::new("kill")
         .args(["-TERM", &server.child().id().to_string()])
@@ -145,6 +149,7 @@ fn serves_root_from_config_file_and_stops_on_sigterm() {
         .collect();
     let all = messages.join("\n");
     for expected in [
+        "created the root ACL",
         "bolid listening",
         "shutdown signal received",
         "bolid stopped",

@@ -1,14 +1,14 @@
 //! Bolid, a Solid pod server.
 //!
 //! It serves LDP resources from the filesystem, with RDF content negotiation
-//! and PATCH, and authenticates Solid-OIDC clients. There is no access
-//! control yet: anyone who can reach the server can read and write
-//! everything.
+//! and PATCH, authenticates Solid-OIDC clients and authorizes every request
+//! with Web Access Control.
 
 mod auth;
 pub mod config;
 mod cors;
 mod ldp;
+mod wac;
 
 use std::sync::Arc;
 
@@ -32,6 +32,8 @@ pub struct AppState {
     pub lock: Arc<tokio::sync::RwLock<()>>,
     /// Verifies Solid-OIDC credentials; caches issuer keys and WebID issuers.
     pub auth: Arc<Authenticator>,
+    /// Web Access Control settings.
+    pub wac: Arc<bolid_wac::Settings>,
 }
 
 /// Builds the HTTP application on top of an opened store, authenticating
@@ -49,6 +51,9 @@ pub fn app_with_auth(config: &Config, store: Arc<FsStore>, auth: Arc<Authenticat
         store,
         lock: Arc::default(),
         auth,
+        wac: Arc::new(bolid_wac::Settings {
+            strict_origin: config.access.strict_origin,
+        }),
     };
     Router::new()
         .fallback(ldp::handle)
@@ -71,6 +76,12 @@ pub async fn open_store(config: &Config) -> anyhow::Result<Arc<FsStore>> {
         )
     })?;
     Ok(Arc::new(store))
+}
+
+/// Prepares a store for serving: writes the root ACL for the configured
+/// owner if the pod has none.
+pub async fn bootstrap(config: &Config, store: &FsStore) -> anyhow::Result<()> {
+    wac::bootstrap(store, config.access.owner.as_deref()).await
 }
 
 /// Initialises the global `tracing` subscriber from the configuration.

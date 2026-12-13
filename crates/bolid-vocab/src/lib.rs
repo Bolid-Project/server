@@ -99,6 +99,7 @@ vocab!(
         FOR_CLASS => "forClass",
         INSTANCE => "instance",
         INSTANCE_CONTAINER => "instanceContainer",
+        COMMUNITY => "community",
     }
 );
 
@@ -122,6 +123,15 @@ vocab!(
         AGENT_GROUP => "agentGroup",
         AUTHENTICATED_AGENT => "AuthenticatedAgent",
         ORIGIN => "origin",
+        DEFAULT_FOR_NEW => "defaultForNew",
+        CONDITION => "condition",
+        CLIENT_CONDITION => "ClientCondition",
+        ISSUER_CONDITION => "IssuerCondition",
+        CLIENT => "client",
+        CLIENT_GROUP => "clientGroup",
+        CLIENT_CLASS => "clientClass",
+        ISSUER => "issuer",
+        ISSUER_GROUP => "issuerGroup",
         MODE => "mode",
         READ => "Read",
         WRITE => "Write",

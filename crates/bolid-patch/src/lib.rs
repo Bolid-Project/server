@@ -10,6 +10,7 @@ mod n3;
 mod sparql;
 
 use oxrdf::Dataset;
+use spargebra::GraphUpdateOperation;
 
 pub use n3::N3Patch;
 
@@ -25,6 +26,17 @@ pub const ACCEPT_PATCH: &str = "text/n3, application/sparql-update";
 pub enum Patch {
     N3(N3Patch),
     Sparql(spargebra::Update),
+}
+
+/// What a patch does, for authorization.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Effects {
+    /// It reads the target: N3 conditions or deletions, a SPARQL `WHERE`.
+    pub reads: bool,
+    /// It adds triples.
+    pub inserts: bool,
+    /// It removes triples.
+    pub deletes: bool,
 }
 
 /// Why a patch could not be parsed or applied.
@@ -61,6 +73,49 @@ impl Patch {
         }
     }
 
+    /// What the patch does to the target, which decides the access modes
+    /// it needs (Solid Protocol §5.3.1): inserting is an Append, reading
+    /// (conditions or a `WHERE` clause) is a Read, and deleting is a Read
+    /// and a Write.
+    pub fn effects(&self) -> Effects {
+        match self {
+            Patch::N3(p) => Effects {
+                reads: p.reads(),
+                inserts: p.inserts(),
+                deletes: p.deletes(),
+            },
+            Patch::Sparql(u) => u.operations.iter().fold(Effects::default(), |e, op| {
+                let op = match op {
+                    GraphUpdateOperation::InsertData { data } => Effects {
+                        inserts: !data.is_empty(),
+                        ..Effects::default()
+                    },
+                    GraphUpdateOperation::DeleteData { data } => Effects {
+                        reads: !data.is_empty(),
+                        deletes: !data.is_empty(),
+                        ..Effects::default()
+                    },
+                    GraphUpdateOperation::DeleteInsert { delete, insert, .. } => Effects {
+                        reads: true,
+                        inserts: !insert.is_empty(),
+                        deletes: !delete.is_empty(),
+                    },
+                    // Refused when applied; treat as a full rewrite.
+                    _ => Effects {
+                        reads: true,
+                        inserts: true,
+                        deletes: true,
+                    },
+                };
+                Effects {
+                    reads: e.reads || op.reads,
+                    inserts: e.inserts || op.inserts,
+                    deletes: e.deletes || op.deletes,
+                }
+            }),
+        }
+    }
+
     /// Applies the patch to `dataset` in place. On error the dataset may be
     /// partly modified, so callers apply patches to a copy.
     pub fn apply(&self, dataset: &mut Dataset) -> Result<(), PatchError> {
@@ -90,5 +145,44 @@ mod tests {
             Patch::parse("text/turtle", b"", base).unwrap_err(),
             PatchError::UnsupportedMediaType("text/turtle".into())
         );
+    }
+
+    fn effects(content_type: &str, body: &str) -> (bool, bool, bool) {
+        let e = Patch::parse(content_type, body.as_bytes(), "http://pod.example/doc")
+            .unwrap()
+            .effects();
+        (e.reads, e.inserts, e.deletes)
+    }
+
+    #[test]
+    fn effects_decide_the_access_modes() {
+        let n3 = "@prefix solid: <http://www.w3.org/ns/solid/terms#>.\n";
+        assert_eq!(
+            effects(
+                N3_PATCH,
+                &format!("{n3}_:p a solid:InsertDeletePatch; solid:inserts {{ <a> <b> <c> }}.")
+            ),
+            (false, true, false)
+        );
+        assert_eq!(
+            effects(
+                N3_PATCH,
+                &format!("{n3}_:p a solid:InsertDeletePatch; solid:deletes {{ <a> <b> <c> }}.")
+            ),
+            (true, false, true)
+        );
+        assert_eq!(
+            effects(SPARQL_UPDATE, "INSERT DATA { <a> <b> <c> }"),
+            (false, true, false)
+        );
+        assert_eq!(
+            effects(SPARQL_UPDATE, "DELETE DATA { <a> <b> <c> }"),
+            (true, false, true)
+        );
+        assert_eq!(
+            effects(SPARQL_UPDATE, "INSERT { ?s <b> <d> } WHERE { ?s <b> <c> }"),
+            (true, true, false)
+        );
+        assert_eq!(effects(SPARQL_UPDATE, "CLEAR DEFAULT"), (true, true, true));
     }
 }

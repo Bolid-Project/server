@@ -14,6 +14,14 @@ max_body_size = 104857600
 # Directory holding the pod's resources (--storage-root, BOLID_STORAGE_ROOT).
 root = "data"
 
+[access]
+# WebID that gets Read, Write and Control on the whole pod. Used once, at
+# startup, to write the root ACL if the pod has none (--owner, BOLID_OWNER).
+# owner = "https://you.example/profile/card#me"
+# Enforce WAC's Web Origin Authorization (acl:origin) for browser requests.
+# Off by default: it locks out every app whose origin no ACL lists.
+strict_origin = false
+
 [log]
 # tracing env-filter syntax (--log, BOLID_LOG).
 filter = "info"

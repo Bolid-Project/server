@@ -27,6 +27,11 @@ pub struct Cli {
     #[arg(long, env = "BOLID_STORAGE_ROOT")]
     pub storage_root: Option<PathBuf>,
 
+    /// WebID of the pod owner. On startup, if the pod has no root ACL, one is
+    /// written that gives this agent Read, Write and Control on everything.
+    #[arg(long, env = "BOLID_OWNER")]
+    pub owner: Option<String>,
+
     /// Log filter in `tracing` env-filter syntax, e.g. `info,bolid_server=debug`.
     #[arg(long, env = "BOLID_LOG")]
     pub log: Option<String>,
@@ -53,7 +58,21 @@ pub enum LogFormat {
 pub struct Config {
     pub server: ServerConfig,
     pub storage: StorageConfig,
+    pub access: AccessConfig,
     pub log: LogConfig,
+}
+
+/// Access control (Web Access Control).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AccessConfig {
+    /// WebID that gets Read, Write and Control on the whole pod when the
+    /// root ACL is created at startup. Ignored once a root ACL exists.
+    pub owner: Option<String>,
+    /// Apply WAC's Web Origin Authorization: requests from a browser
+    /// `Origin` other than the server's own only get the modes that ACLs
+    /// grant to that origin (`acl:origin`) or to everyone.
+    pub strict_origin: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -141,6 +160,9 @@ impl Config {
         }
         if let Some(root) = &cli.storage_root {
             config.storage.root.clone_from(root);
+        }
+        if let Some(owner) = &cli.owner {
+            config.access.owner = Some(owner.clone());
         }
         if let Some(filter) = &cli.log {
             config.log.filter.clone_from(filter);
@@ -245,6 +267,25 @@ mod tests {
     fn storage_root_flag_overrides_default() {
         let config = Config::load(&cli(&["--storage-root", "/srv/pod"])).unwrap();
         assert_eq!(config.storage.root, PathBuf::from("/srv/pod"));
+    }
+
+    #[test]
+    fn owner_comes_from_file_or_flag() {
+        let config = Config::from_toml(
+            "[access]\nowner = \"https://a.example/#me\"\nstrict_origin = true\n",
+        )
+        .unwrap();
+        assert_eq!(
+            config.access.owner.as_deref(),
+            Some("https://a.example/#me")
+        );
+        assert!(config.access.strict_origin);
+        let config = Config::load(&cli(&["--owner", "https://b.example/#me"])).unwrap();
+        assert_eq!(
+            config.access.owner.as_deref(),
+            Some("https://b.example/#me")
+        );
+        assert!(!config.access.strict_origin);
     }
 
     #[test]

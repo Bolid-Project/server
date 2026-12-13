@@ -99,9 +99,13 @@ jobs:
           name: requirements
           path: spec/requirements/
       - name: Start Bolid
+        # alice (created on the IdP by run.sh) owns the pod; the harness
+        # works in /test/, which inherits her root ACL.
         run: |
+          mkdir -p "$RUNNER_TEMP/pod/test"
           target/release/bolid --bind 127.0.0.1:3000 --base-url http://localhost:3000/ \
-            --storage-root "$RUNNER_TEMP/pod" --log-format json > bolid.log 2>&1 &
+            --storage-root "$RUNNER_TEMP/pod" --owner 'http://localhost:3001/alice/profile/card#me' \
+            --log-format json > bolid.log 2>&1 &
       - name: Run the Conformance Test Harness
         run: conformance/run.sh
         env:

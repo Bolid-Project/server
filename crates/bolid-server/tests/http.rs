@@ -6,7 +6,7 @@ use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use axum::response::Response;
 use bolid_rdf::Format;
-use bolid_server::{Config, app, app_with_auth, open_store};
+use bolid_server::{Config, app_with_auth, open_store};
 use http_body_util::BodyExt;
 use tower::ServiceExt;
 
@@ -17,24 +17,48 @@ struct Pod {
     app: Router,
 }
 
+/// Root ACL of the test pods that predate access control: everyone may do
+/// everything.
+const PUBLIC_ROOT_ACL: &str = "@prefix acl: <http://www.w3.org/ns/auth/acl#>.
+<#public> a acl:Authorization;
+    acl:agentClass <http://xmlns.com/foaf/0.1/Agent>;
+    acl:accessTo <./>; acl:default <./>;
+    acl:mode acl:Read, acl:Write, acl:Control.
+";
+
 impl Pod {
+    /// A pod anyone can read and write.
     async fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let mut config = Config::default();
-        config.storage.root = dir.path().to_owned();
-        let store = open_store(&config).await.unwrap();
-        Self {
-            app: app(&config, store),
-            _dir: dir,
-        }
+        Self::open(
+            bolid_auth::testing::StubFetch::default(),
+            Some(PUBLIC_ROOT_ACL),
+        )
+        .await
     }
 
-    /// A pod that trusts a fake identity provider (see `bolid_auth::testing`).
+    /// A pod that trusts a fake identity provider (see `bolid_auth::testing`)
+    /// and that anyone can read and write.
     async fn with_auth(fetch: bolid_auth::testing::StubFetch) -> Self {
+        Self::open(fetch, Some(PUBLIC_ROOT_ACL)).await
+    }
+
+    /// A pod that trusts a fake identity provider, with the given root ACL
+    /// (Turtle) or none.
+    async fn open(fetch: bolid_auth::testing::StubFetch, root_acl: Option<&str>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let mut config = Config::default();
         config.storage.root = dir.path().to_owned();
         let store = open_store(&config).await.unwrap();
+        if let Some(acl) = root_acl {
+            store
+                .put_document(
+                    &bolid_ldp::ResourcePath::parse("/.acl").unwrap(),
+                    "text/turtle",
+                    acl.to_owned().into(),
+                )
+                .await
+                .unwrap();
+        }
         let auth = bolid_auth::Authenticator::new(
             std::sync::Arc::new(fetch),
             bolid_auth::Settings::default(),
@@ -516,10 +540,10 @@ async fn cors_simple_request_exposes_headers_and_varies() {
     );
     let expose = h[header::ACCESS_CONTROL_EXPOSE_HEADERS].to_str().unwrap();
     assert!(expose.contains("Link") && expose.contains("ETag") && expose != "*");
-    assert!(
-        header_values(h, header::VARY)
-            .iter()
-            .any(|v| v.contains("Origin"))
+    // One Vary line naming both, for clients that read only the first.
+    assert_eq!(
+        header_values(h, header::VARY),
+        vec!["Accept, Origin".to_owned()]
     );
 }
 
@@ -665,7 +689,12 @@ async fn turtle_is_served_in_every_rdf_format() {
         let r = get_as(&pod, "/doc", format.media_type()).await;
         assert_eq!(r.status(), StatusCode::OK, "{format}");
         assert!(content_type_of(&r).starts_with(format.media_type()));
-        assert!(header_values(r.headers(), header::VARY).contains(&"Accept".to_owned()));
+        assert!(
+            r.headers()[header::VARY]
+                .to_str()
+                .unwrap()
+                .contains("Accept")
+        );
         assert_eq!(quads(&text(r).await, format, &iri), expected, "{format}");
     }
 }
@@ -1196,9 +1225,625 @@ async fn invalid_credentials_get_a_dpop_challenge() {
 }
 
 #[tokio::test]
-async fn anonymous_requests_still_work_without_access_control() {
+async fn anonymous_requests_work_when_the_acl_allows_the_public() {
     let idp = bolid_auth::testing::TestIdp::new(IDP);
     let fetch = idp.fetch(ALICE);
     let pod = Pod::with_auth(fetch).await;
     assert_eq!(pod.get("/").await.status(), StatusCode::OK);
+}
+
+// --- Phase 5: Web Access Control ---------------------------------------------
+
+const BOB: &str = "https://bob.example/profile/card#me";
+
+/// A pod owned by Alice, where Bob can also authenticate.
+struct WacPod {
+    pod: Pod,
+    idp: bolid_auth::testing::TestIdp,
+}
+
+impl WacPod {
+    async fn new() -> Self {
+        let idp = bolid_auth::testing::TestIdp::new(IDP);
+        let fetch = idp.fetch(ALICE);
+        fetch.serve(
+            "https://bob.example/profile/card",
+            "text/turtle",
+            &format!("<{BOB}> <http://www.w3.org/ns/solid/terms#oidcIssuer> <{IDP}> ."),
+        );
+        let root = bolid_wac::owner_acl(ALICE).unwrap();
+        Self {
+            pod: Pod::open(fetch, Some(&root)).await,
+            idp,
+        }
+    }
+
+    /// A request as `webid`, or anonymous when `webid` is `None`.
+    async fn req(
+        &self,
+        webid: Option<&str>,
+        method: Method,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &str,
+    ) -> Response {
+        let mut h: Vec<(&str, String)> =
+            headers.iter().map(|(k, v)| (*k, (*v).to_owned())).collect();
+        if let Some(webid) = webid {
+            let token = self.idp.token(webid);
+            let proof = self
+                .idp
+                .proof(method.as_str(), &format!("{BASE}{}", &path[1..]), &token);
+            h.push(("authorization", format!("DPoP {token}")));
+            h.push(("dpop", proof));
+        }
+        let h: Vec<(&str, &str)> = h.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        self.pod.req(method, path, &h, body).await
+    }
+
+    async fn put(
+        &self,
+        webid: Option<&str>,
+        path: &str,
+        content_type: &str,
+        body: &str,
+    ) -> Response {
+        self.req(
+            webid,
+            Method::PUT,
+            path,
+            &[("content-type", content_type)],
+            body,
+        )
+        .await
+    }
+
+    async fn get(&self, webid: Option<&str>, path: &str) -> Response {
+        self.req(webid, Method::GET, path, &[], "").await
+    }
+
+    /// Alice writes the ACL of `path`.
+    async fn set_acl(&self, path: &str, turtle: &str) {
+        let acl = format!("@prefix acl: <http://www.w3.org/ns/auth/acl#>.\n{turtle}");
+        let r = self.put(Some(ALICE), path, "text/turtle", &acl).await;
+        assert!(r.status().is_success(), "{} {}", r.status(), text(r).await);
+    }
+}
+
+fn grant(who: &str, modes: &str, target: &str, inherit: bool) -> String {
+    let default = if inherit {
+        format!("acl:default <{target}>;")
+    } else {
+        String::new()
+    };
+    format!("[] a acl:Authorization; {who}; acl:accessTo <{target}>; {default} acl:mode {modes}.\n")
+}
+
+fn wac_allow(r: &Response) -> &str {
+    r.headers()["wac-allow"].to_str().unwrap()
+}
+
+#[tokio::test]
+async fn without_a_root_acl_everything_is_denied() {
+    // WAC §5.1: no effective ACL resource means no access.
+    let idp = bolid_auth::testing::TestIdp::new(IDP);
+    let pod = Pod::open(idp.fetch(ALICE), None).await;
+    let r = pod.get("/").await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let challenge = r.headers()[header::WWW_AUTHENTICATE].to_str().unwrap();
+    assert!(
+        challenge.starts_with("DPoP realm=\"http://localhost:3000/\""),
+        "{challenge}"
+    );
+    assert!(!challenge.contains("error="), "{challenge}");
+}
+
+#[tokio::test]
+async fn owner_has_full_access_and_others_are_refused() {
+    // server-read-operation, server-wac-allow, server-root-container-acl
+    let pod = WacPod::new().await;
+    let r = pod
+        .put(Some(ALICE), "/doc.ttl", "text/turtle", "<#a> <#b> <#c> .")
+        .await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+
+    let r = pod.get(Some(ALICE), "/doc.ttl").await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(
+        wac_allow(&r),
+        "user=\"read write append control\",public=\"\""
+    );
+    let r = pod.req(Some(ALICE), Method::HEAD, "/", &[], "").await;
+    assert!(r.headers().contains_key("wac-allow"));
+
+    // Authenticated but not allowed: 403. Anonymous: 401 with a challenge.
+    assert_eq!(
+        pod.get(Some(BOB), "/doc.ttl").await.status(),
+        StatusCode::FORBIDDEN
+    );
+    let r = pod.get(None, "/doc.ttl").await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    assert!(r.headers().contains_key(header::WWW_AUTHENTICATE));
+    let r = pod.put(None, "/x.ttl", "text/turtle", "").await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+
+    // The root ACL has a representation (server-root-container-acl).
+    let r = pod.get(Some(ALICE), "/.acl").await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert!(text(r).await.contains(ALICE));
+}
+
+#[tokio::test]
+async fn public_and_inherited_access() {
+    // WAC §5.1: resources inherit acl:default from the nearest container
+    // with an ACL; acl:accessTo applies to the container itself only.
+    let pod = WacPod::new().await;
+    pod.put(Some(ALICE), "/pub/doc.txt", "text/plain", "hi")
+        .await;
+    pod.set_acl(
+        "/pub/.acl",
+        &(grant(&format!("acl:agent <{ALICE}>"), "acl:Read, acl:Write, acl:Control", "./", true)
+            + &grant("acl:agentClass <http://xmlns.com/foaf/0.1/Agent>", "acl:Read", "./", false)
+            + "[] a acl:Authorization; acl:agentClass <http://xmlns.com/foaf/0.1/Agent>; acl:default <./>; acl:mode acl:Read, acl:Append.\n"),
+    )
+    .await;
+
+    let r = pod.get(None, "/pub/").await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(wac_allow(&r), "user=\"read\",public=\"read\"");
+    let r = pod.get(Some(BOB), "/pub/doc.txt").await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(wac_allow(&r), "user=\"read append\",public=\"read append\"");
+    assert_eq!(text(r).await, "hi");
+    // Append does not allow replacing.
+    let r = pod
+        .put(Some(BOB), "/pub/doc.txt", "text/plain", "bye")
+        .await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    // ...but allows creating (server-create-operation) and POSTing to a
+    // container that inherits it.
+    let r = pod
+        .put(Some(BOB), "/pub/new.txt", "text/plain", "new")
+        .await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let r = pod
+        .req(
+            None,
+            Method::POST,
+            "/pub/",
+            &[("content-type", "text/plain")],
+            "x",
+        )
+        .await;
+    assert_eq!(
+        r.status(),
+        StatusCode::UNAUTHORIZED,
+        "the container itself only grants Read"
+    );
+    pod.put(Some(ALICE), "/pub/inbox/", "text/turtle", "").await;
+    let r = pod
+        .req(
+            None,
+            Method::POST,
+            "/pub/inbox/",
+            &[("content-type", "text/plain")],
+            "x",
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn acl_resources_need_control() {
+    // server-control-operation, server-link-acl, server-link-condition,
+    // server-get-acl-without-representation
+    let pod = WacPod::new().await;
+    pod.put(Some(ALICE), "/c/x.ttl", "text/turtle", "<#a> <#b> <#c> .")
+        .await;
+    pod.set_acl(
+        "/c/.acl",
+        &(grant(&format!("acl:agent <{ALICE}>"), "acl:Control", "./", true)
+            + &grant(
+                &format!("acl:agent <{BOB}>"),
+                "acl:Read, acl:Write",
+                "./",
+                true,
+            )),
+    )
+    .await;
+
+    let r = pod.get(Some(BOB), "/c/x.ttl").await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert!(links(&r).contains(&format!("<{BASE}c/x.ttl.acl>; rel=\"acl\"")));
+    assert_eq!(
+        pod.get(Some(BOB), "/c/.acl").await.status(),
+        StatusCode::FORBIDDEN
+    );
+    let r = pod.put(Some(BOB), "/c/x.ttl.acl", "text/turtle", "").await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+
+    let r = pod.get(Some(ALICE), "/c/.acl").await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let l = links(&r);
+    assert!(
+        l.iter().any(|l| l.contains("acl#ClientCondition")
+            && l.contains("rel=\"http://www.w3.org/ns/auth/acl#condition\"")),
+        "{l:?}"
+    );
+    // Control alone does not give Alice the resources themselves.
+    assert_eq!(
+        pod.get(Some(ALICE), "/c/x.ttl").await.status(),
+        StatusCode::FORBIDDEN
+    );
+    // A missing ACL resource is a 404 for someone with Control.
+    assert_eq!(
+        pod.get(Some(ALICE), "/c/x.ttl.acl").await.status(),
+        StatusCode::NOT_FOUND
+    );
+    // ACL resources are RDF and belong to an existing resource.
+    let r = pod
+        .put(Some(ALICE), "/c/x.ttl.acl", "text/plain", "hello")
+        .await;
+    assert_eq!(r.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    let r = pod.put(Some(ALICE), "/c/nope.acl", "text/turtle", "").await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    // Alice gives up Control: the ACL replaces the inherited one for x.ttl.
+    pod.set_acl(
+        "/c/x.ttl.acl",
+        &grant(&format!("acl:agent <{BOB}>"), "acl:Read", "x.ttl", false),
+    )
+    .await;
+    assert_eq!(
+        pod.get(Some(ALICE), "/c/x.ttl.acl").await.status(),
+        StatusCode::FORBIDDEN
+    );
+    let r = pod.get(Some(BOB), "/c/x.ttl").await;
+    assert_eq!(wac_allow(&r), "user=\"read\",public=\"\"");
+}
+
+#[tokio::test]
+async fn missing_resources_are_hidden_without_read() {
+    let pod = WacPod::new().await;
+    pod.put(Some(ALICE), "/w/", "text/turtle", "").await;
+    pod.set_acl(
+        "/w/.acl",
+        &(grant(
+            &format!("acl:agent <{ALICE}>"),
+            "acl:Read, acl:Write, acl:Control",
+            "./",
+            true,
+        ) + &grant(&format!("acl:agent <{BOB}>"), "acl:Write", "./", true)),
+    )
+    .await;
+    assert_eq!(
+        pod.get(Some(BOB), "/w/missing").await.status(),
+        StatusCode::FORBIDDEN
+    );
+    let r = pod
+        .req(Some(BOB), Method::DELETE, "/w/missing", &[], "")
+        .await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    let r = pod
+        .req(
+            Some(BOB),
+            Method::POST,
+            "/w/missing/",
+            &[("content-type", "text/plain")],
+            "",
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    let r = pod
+        .req(Some(ALICE), Method::DELETE, "/w/missing", &[], "")
+        .await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+
+    // Bob can write without reading, and the response does not leak data.
+    let r = pod
+        .put(Some(BOB), "/w/doc.txt", "text/plain", "Bob's text")
+        .await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    assert!(!text(r).await.contains("Bob's text"));
+    assert_eq!(
+        pod.get(Some(BOB), "/w/doc.txt").await.status(),
+        StatusCode::FORBIDDEN
+    );
+    let r = pod
+        .req(Some(BOB), Method::DELETE, "/w/doc.txt", &[], "")
+        .await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn delete_needs_write_on_the_container_too() {
+    // server-delete-operation
+    let pod = WacPod::new().await;
+    pod.put(Some(ALICE), "/d/doc.txt", "text/plain", "x").await;
+    pod.set_acl(
+        "/d/doc.txt.acl",
+        &(grant(
+            &format!("acl:agent <{ALICE}>"),
+            "acl:Read, acl:Write, acl:Control",
+            "doc.txt",
+            false,
+        ) + &grant(
+            &format!("acl:agent <{BOB}>"),
+            "acl:Read, acl:Write",
+            "doc.txt",
+            false,
+        )),
+    )
+    .await;
+    let r = pod
+        .req(Some(BOB), Method::DELETE, "/d/doc.txt", &[], "")
+        .await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    let r = pod
+        .req(Some(ALICE), Method::DELETE, "/d/doc.txt", &[], "")
+        .await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn deleting_a_container_needs_read_on_it() {
+    // A 409 for a non-empty container would tell a writer what it holds.
+    let pod = WacPod::new().await;
+    pod.put(Some(ALICE), "/e/sub/", "text/turtle", "").await;
+    pod.set_acl(
+        "/e/.acl",
+        &(grant(
+            &format!("acl:agent <{ALICE}>"),
+            "acl:Read, acl:Write, acl:Control",
+            "./",
+            true,
+        ) + &grant(&format!("acl:agent <{BOB}>"), "acl:Write", "./", true)),
+    )
+    .await;
+    let r = pod.req(Some(BOB), Method::DELETE, "/e/sub/", &[], "").await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    // Access is checked before the container is refused as a PATCH target.
+    let r = pod
+        .req(
+            None,
+            Method::PATCH,
+            "/e/sub/",
+            &[("content-type", "application/sparql-update")],
+            "INSERT DATA { <a> <b> <c> }",
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let r = pod
+        .req(Some(ALICE), Method::DELETE, "/e/sub/", &[], "")
+        .await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn patch_needs_the_modes_its_operations_use() {
+    // Solid Protocol §5.3.1 with WAC: inserts need Append, deletes need
+    // Read and Write.
+    let pod = WacPod::new().await;
+    pod.put(Some(ALICE), "/p/doc.ttl", "text/turtle", "<#a> <#b> <#c> .")
+        .await;
+    pod.set_acl(
+        "/p/.acl",
+        &(grant(
+            &format!("acl:agent <{ALICE}>"),
+            "acl:Read, acl:Write, acl:Control",
+            "./",
+            true,
+        ) + &grant(&format!("acl:agent <{BOB}>"), "acl:Append", "./", true)),
+    )
+    .await;
+    let n3 = |op: &str| {
+        format!(
+            "@prefix solid: <http://www.w3.org/ns/solid/terms#>. _:p a solid:InsertDeletePatch; solid:{op} {{ <#a> <#b> <#c> }}."
+        )
+    };
+    let patch = |who, path, body: String| {
+        let pod = &pod;
+        async move {
+            pod.req(
+                Some(who),
+                Method::PATCH,
+                path,
+                &[("content-type", "text/n3")],
+                &body,
+            )
+            .await
+            .status()
+        }
+    };
+    assert_eq!(
+        patch(BOB, "/p/doc.ttl", n3("inserts")).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        patch(BOB, "/p/new.ttl", n3("inserts")).await,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        patch(BOB, "/p/doc.ttl", n3("deletes")).await,
+        StatusCode::FORBIDDEN
+    );
+    let sparql = |body: &str| {
+        let pod = &pod;
+        let body = body.to_owned();
+        async move {
+            pod.req(
+                Some(BOB),
+                Method::PATCH,
+                "/p/doc.ttl",
+                &[("content-type", "application/sparql-update")],
+                &body,
+            )
+            .await
+            .status()
+        }
+    };
+    assert_eq!(
+        sparql("INSERT DATA { <#x> <#y> <#z> }").await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        sparql("DELETE { ?s ?p ?o } WHERE { ?s ?p ?o }").await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        patch(ALICE, "/p/doc.ttl", n3("deletes")).await,
+        StatusCode::NO_CONTENT
+    );
+}
+
+#[tokio::test]
+async fn the_root_acl_cannot_lock_the_pod() {
+    // server-root-container-acl-authorization-control
+    let pod = WacPod::new().await;
+    let r = pod.req(Some(ALICE), Method::DELETE, "/.acl", &[], "").await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+    let r = pod
+        .put(
+            Some(ALICE),
+            "/.acl",
+            "text/turtle",
+            &format!(
+                "@prefix acl: <http://www.w3.org/ns/auth/acl#>.\n{}",
+                grant(&format!("acl:agent <{ALICE}>"), "acl:Read", "./", true)
+            ),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+    let r = pod
+        .req(
+            Some(ALICE),
+            Method::PATCH,
+            "/.acl",
+            &[("content-type", "application/sparql-update")],
+            "DELETE WHERE { ?s <http://www.w3.org/ns/auth/acl#mode> ?m }",
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+    // Handing Control to Bob is fine.
+    pod.set_acl(
+        "/.acl",
+        &grant(&format!("acl:agent <{BOB}>"), "acl:Control", "./", true),
+    )
+    .await;
+    assert_eq!(pod.get(Some(BOB), "/.acl").await.status(), StatusCode::OK);
+    assert_eq!(
+        pod.get(Some(ALICE), "/.acl").await.status(),
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[tokio::test]
+async fn groups_on_the_pod_grant_access_to_their_members() {
+    let pod = WacPod::new().await;
+    pod.put(
+        Some(ALICE),
+        "/groups.ttl",
+        "text/turtle",
+        &format!("<#friends> <http://www.w3.org/2006/vcard/ns#hasMember> <{BOB}> ."),
+    )
+    .await;
+    pod.put(Some(ALICE), "/shared.txt", "text/plain", "for friends")
+        .await;
+    pod.set_acl(
+        "/shared.txt.acl",
+        &grant(
+            &format!("acl:agentGroup <{BASE}groups.ttl#friends>"),
+            "acl:Read",
+            "shared.txt",
+            false,
+        ),
+    )
+    .await;
+    assert_eq!(
+        pod.get(Some(BOB), "/shared.txt").await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        pod.get(None, "/shared.txt").await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn type_indexes_follow_their_access_rules() {
+    // Type Indexes §3: the public index is readable by anyone, the private
+    // one only by its owner. They are plain RDF documents under WAC.
+    let pod = WacPod::new().await;
+    let public = "@prefix solid: <http://www.w3.org/ns/solid/terms#>.
+        <> a solid:TypeIndex, solid:ListedDocument.
+        <#bookmarks> a solid:TypeRegistration;
+            solid:forClass <http://www.w3.org/2002/01/bookmark#Bookmark>;
+            solid:instanceContainer </bookmarks/>.";
+    let private = "@prefix solid: <http://www.w3.org/ns/solid/terms#>.
+        <> a solid:TypeIndex, solid:UnlistedDocument.";
+    for (path, body) in [
+        ("/settings/publicTypeIndex.ttl", public),
+        ("/settings/privateTypeIndex.ttl", private),
+    ] {
+        let r = pod.put(Some(ALICE), path, "text/turtle", body).await;
+        assert_eq!(r.status(), StatusCode::CREATED);
+    }
+    pod.set_acl(
+        "/settings/publicTypeIndex.ttl.acl",
+        &(grant(
+            &format!("acl:agent <{ALICE}>"),
+            "acl:Read, acl:Write, acl:Control",
+            "publicTypeIndex.ttl",
+            false,
+        ) + &grant(
+            "acl:agentClass <http://xmlns.com/foaf/0.1/Agent>",
+            "acl:Read",
+            "publicTypeIndex.ttl",
+            false,
+        )),
+    )
+    .await;
+    let r = pod
+        .req(
+            None,
+            Method::GET,
+            "/settings/publicTypeIndex.ttl",
+            &[("accept", "application/ld+json")],
+            "",
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert!(text(r).await.contains("instanceContainer"));
+    let r = pod.get(None, "/settings/privateTypeIndex.ttl").await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        pod.get(Some(ALICE), "/settings/privateTypeIndex.ttl")
+            .await
+            .status(),
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn bootstrap_writes_the_owner_acl_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = Config::default();
+    config.storage.root = dir.path().to_owned();
+    let store = open_store(&config).await.unwrap();
+    let acl = bolid_ldp::ResourcePath::parse("/.acl").unwrap();
+
+    bolid_server::bootstrap(&config, &store).await.unwrap();
+    assert!(store.get(&acl).await.unwrap().is_none(), "no owner, no ACL");
+
+    config.access.owner = Some("not an IRI".into());
+    assert!(bolid_server::bootstrap(&config, &store).await.is_err());
+
+    config.access.owner = Some(ALICE.into());
+    bolid_server::bootstrap(&config, &store).await.unwrap();
+    let written = store.read(&acl).await.unwrap().unwrap();
+    assert!(String::from_utf8_lossy(&written).contains(ALICE));
+
+    // An existing root ACL is left alone.
+    config.access.owner = Some(BOB.into());
+    bolid_server::bootstrap(&config, &store).await.unwrap();
+    assert_eq!(store.read(&acl).await.unwrap().unwrap(), written);
 }

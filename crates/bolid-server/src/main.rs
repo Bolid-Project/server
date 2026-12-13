@@ -1,5 +1,5 @@
 use anyhow::Context;
-use bolid_server::{Config, app, config::Cli, init_tracing, open_store};
+use bolid_server::{Config, app, bootstrap, config::Cli, init_tracing, open_store};
 use clap::Parser;
 use tokio::net::TcpListener;
 
@@ -10,9 +10,7 @@ async fn main() -> anyhow::Result<()> {
     init_tracing(&config.log)?;
 
     let store = open_store(&config).await?;
-    tracing::warn!(
-        "access control is not implemented yet: anyone who can reach this server can read and write every resource"
-    );
+    bootstrap(&config, &store).await?;
 
     let listener = TcpListener::bind(config.server.bind)
         .await
