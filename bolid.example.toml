@@ -1,0 +1,14 @@
+# Example Bolid configuration. Every key is optional.
+# Command-line flags and BOLID_* environment variables override these values.
+
+[server]
+# Address and port to listen on (--bind, BOLID_BIND).
+bind = "127.0.0.1:3000"
+# Public URL clients use to reach the server (--base-url, BOLID_BASE_URL).
+base_url = "http://localhost:3000/"
+
+[log]
+# tracing env-filter syntax (--log, BOLID_LOG).
+filter = "info"
+# "pretty" or "json" (--log-format, BOLID_LOG_FORMAT).
+format = "pretty"

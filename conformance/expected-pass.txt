@@ -1,0 +1,2 @@
+# Conformance Test Harness test cases that pass and must keep passing.
+# One test case IRI per line. When CI reports newly passing tests, add them here.

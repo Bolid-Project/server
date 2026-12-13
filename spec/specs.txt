@@ -1,0 +1,27 @@
+# Specifications listed on https://solidproject.org/TR/, one per line:
+#   <name> <published IRI>
+# `spec/update-requirements.sh` fetches each one and extracts the requirements
+# it publishes as RDFa (spec:requirement). Specs that don't publish
+# machine-readable requirements yet produce an empty file; they stay listed so
+# that we notice when they start to.
+protocol                    https://solidproject.org/TR/protocol
+webid-profile               https://solid.github.io/webid-profile/
+oidc                        https://solidproject.org/TR/oidc
+httpsig                     https://solid.github.io/httpsig/
+wac                         https://solidproject.org/TR/wac
+acp                         https://solidproject.org/TR/acp
+sai                         https://solidproject.org/TR/sai
+type-indexes                https://solid.github.io/type-indexes/
+shape-trees                 https://shapetrees.org/TR/specification/
+did-method-solid            https://solid.github.io/did-method-solid/
+notifications-protocol      https://solidproject.org/TR/notifications-protocol
+eventsource-channel-2023    https://solid.github.io/notifications/eventsource-channel-2023
+ldn-channel-2023            https://solid.github.io/notifications/ldn-channel-2023
+streaming-http-channel-2023 https://solid.github.io/notifications/streaming-http-channel-2023
+websocket-channel-2023      https://solid.github.io/notifications/websocket-channel-2023
+webhook-channel-2023        https://solid.github.io/notifications/webhook-channel-2023
+solid-prep                  https://solid.github.io/solid-prep/protocol/
+chat                        https://solid.github.io/chat/
+erp                         https://solid.github.io/erp/
+qa                          https://solidproject.org/ED/qa
+security-considerations     https://solid.github.io/security-considerations/
