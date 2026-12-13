@@ -24,6 +24,7 @@ sopr:server-description-resource-max bolid:status bolid:Implemented .
 sopr:server-method-not-allowed bolid:status bolid:Implemented .
 sopr:server-post-target-not-found bolid:status bolid:Implemented .
 sopr:server-post-uri-assignment bolid:status bolid:Implemented .
+sopr:server-representation-turtle-jsonld bolid:status bolid:Implemented .
 sopr:server-safe-methods bolid:status bolid:Implemented .
 sopr:server-uri-trailing-slash-distinct bolid:status bolid:Implemented .
 
