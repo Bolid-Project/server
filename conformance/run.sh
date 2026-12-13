@@ -39,6 +39,15 @@ curl -sf -o /dev/null --retry 60 --retry-connrefused --retry-delay 1 --retry-all
 echo "Checking server under test at $bolid_url"
 curl -sf -o /dev/null --retry 30 --retry-connrefused --retry-delay 1 "$bolid_url/"
 
+# The harness expects the test container to exist and to advertise its ACL.
+# There is no authentication yet, so a plain PUT creates it.
+status=$(curl -s -o /dev/null -w '%{http_code}' -I "$bolid_url/test/")
+case $status in
+  200) ;;
+  404) curl -sSf -o /dev/null -X PUT -H 'Content-Type: text/turtle' "$bolid_url/test/" ;;
+  *) echo "unexpected status $status for $bolid_url/test/" >&2; exit 1 ;;
+esac
+
 env_file=$(mktemp)
 trap 'cleanup; rm -f "$env_file"' EXIT
 {

@@ -26,5 +26,8 @@ rustc-ice-*.txt
 # Conformance harness output
 /reports/
 
+# Default pod storage when running locally
+/data/
+
 # Coverage reports (cargo llvm-cov)
 /coverage/

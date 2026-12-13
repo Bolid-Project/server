@@ -1,15 +1,18 @@
 //! Bolid, a Solid pod server.
 //!
-//! Phase 0 only provides the HTTP skeleton: configuration, logging, CORS and a
-//! root resource. Solid features arrive in later phases.
+//! Phase 1 serves plain LDP resources from the filesystem. There is no
+//! authentication or access control yet: anyone who can reach the server can
+//! read and write everything.
 
 pub mod config;
+mod cors;
+mod ldp;
+
+use std::sync::Arc;
 
 use axum::Router;
-use axum::http::{HeaderValue, StatusCode, header};
-use axum::response::{IntoResponse, Response};
-use axum::routing::get;
-use tower_http::cors::{AllowOrigin, Any, CorsLayer};
+use axum::extract::DefaultBodyLimit;
+use bolid_storage::FsStore;
 use tower_http::trace::TraceLayer;
 
 pub use config::Config;
@@ -18,48 +21,37 @@ pub use config::Config;
 #[derive(Debug, Clone)]
 pub struct AppState {
     pub base_url: String,
+    pub store: Arc<FsStore>,
+    /// Reads share it; writes hold it exclusively for their whole request, so
+    /// precondition checks, name choice and the write happen atomically and
+    /// readers never see a half-published version.
+    pub lock: Arc<tokio::sync::RwLock<()>>,
 }
 
-/// Builds the HTTP application.
-pub fn app(config: &Config) -> Router {
+/// Builds the HTTP application on top of an opened store.
+pub fn app(config: &Config, store: Arc<FsStore>) -> Router {
     let state = AppState {
         base_url: config.server.base_url.clone(),
+        store,
+        lock: Arc::default(),
     };
     Router::new()
-        .route("/", get(root))
+        .fallback(ldp::handle)
         .with_state(state)
-        .layer(cors())
+        .layer(DefaultBodyLimit::max(config.server.max_body_size))
+        .layer(axum::middleware::from_fn(cors::layer))
         .layer(TraceLayer::new_for_http())
 }
 
-/// Solid apps run in browsers on other origins, so CORS is open from the start.
-/// Credentials are carried in `Authorization`/`DPoP` headers, not cookies.
-fn cors() -> CorsLayer {
-    CorsLayer::new()
-        .allow_origin(AllowOrigin::mirror_request())
-        .allow_methods(Any)
-        .allow_headers(Any)
-        .expose_headers(Any)
-}
-
-/// The storage root. For now this is an empty container description so that
-/// clients and test harnesses get a well-formed answer.
-async fn root(axum::extract::State(state): axum::extract::State<AppState>) -> Response {
-    let body = format!(
-        "@prefix ldp: <http://www.w3.org/ns/ldp#> .\n\
-         @prefix pim: <http://www.w3.org/ns/pim/space#> .\n\n\
-         <{}> a ldp:BasicContainer, ldp:Container, ldp:Resource, pim:Storage .\n",
-        state.base_url
-    );
-    (
-        StatusCode::OK,
-        [(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("text/turtle; charset=utf-8"),
-        )],
-        body,
-    )
-        .into_response()
+/// Opens the store configured in `config`.
+pub async fn open_store(config: &Config) -> anyhow::Result<Arc<FsStore>> {
+    let store = FsStore::open(&config.storage.root).await.map_err(|e| {
+        anyhow::anyhow!(
+            "cannot open storage at {}: {e}",
+            config.storage.root.display()
+        )
+    })?;
+    Ok(Arc::new(store))
 }
 
 /// Initialises the global `tracing` subscriber from the configuration.
