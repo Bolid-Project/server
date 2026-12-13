@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  rust:
+    name: Build, lint and test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets
+      - run: cargo test --workspace
+
+  requirements:
+    name: Spec requirements
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p bolid-spec
+      - name: Extract requirements from the published specs
+        run: spec/update-requirements.sh target/debug/bolid-spec
+      - name: Compare with the committed snapshot
+        run: |
+          git add --intent-to-add spec/requirements
+          if ! git diff --quiet -- spec/requirements; then
+            echo "::warning::Published spec requirements differ from spec/requirements/. Download the 'requirements' artifact and commit it."
+            git diff --stat -- spec/requirements
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: requirements
+          path: spec/requirements/
+
+  conformance:
+    name: Solid conformance
+    needs: requirements
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p bolid-server -p bolid-spec
+      - uses: actions/download-artifact@v7
+        with:
+          name: requirements
+          path: spec/requirements/
+      - name: Start Bolid
+        run: |
+          target/release/bolid --bind 127.0.0.1:3000 --base-url http://localhost:3000/ \
+            --log-format json > bolid.log 2>&1 &
+      - name: Run the Conformance Test Harness
+        run: conformance/run.sh
+        env:
+          REPORTS_DIR: ${{ github.workspace }}/reports
+      - name: Check results against expectations
+        run: |
+          target/release/bolid-spec check \
+            --requirements spec/requirements/*.ttl \
+            --report reports/report.ttl \
+            --summary "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: conformance-reports
+          path: |
+            reports/
+            bolid.log

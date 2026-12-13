@@ -1,0 +1,20 @@
+[package]
+name = "bolid-spec"
+description = "Extracts Solid spec requirements from RDFa and checks conformance results against them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+bolid-vocab.workspace = true
+clap.workspace = true
+oxiri.workspace = true
+oxrdf.workspace = true
+oxttl.workspace = true
+scraper.workspace = true
+
+[lints]
+workspace = true

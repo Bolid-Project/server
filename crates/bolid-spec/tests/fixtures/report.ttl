@@ -1,0 +1,33 @@
+# Trimmed from a real Conformance Test Harness report.ttl (same shapes).
+@prefix earl: <http://www.w3.org/ns/earl#> .
+@prefix spec: <http://www.w3.org/ns/spec#> .
+@prefix td: <http://www.w3.org/2006/03/test-description#> .
+@prefix dcterms: <http://purl.org/dc/terms/> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix manifest: <https://github.com/solid-contrib/specification-tests/blob/main/protocol/solid-protocol-test-manifest.ttl#> .
+@prefix sopr: <https://solidproject.org/TR/protocol#> .
+@prefix run: <https://github.com/solid-contrib/specification-tests/c4c3791d#> .
+
+run:a1 a earl:Assertion ;
+  earl:assertedBy <https://github.com/solid-contrib/conformance-test-harness/> ;
+  earl:subject <https://github.com/Bolid-Project/server#bolid> ;
+  earl:mode earl:automatic ;
+  earl:result run:r1 ;
+  earl:test manifest:cors-simple-requests .
+run:r1 a earl:TestResult ; earl:outcome earl:failed ; dcterms:date "2026-12-13T13:49:24.190Z"^^xsd:dateTime .
+
+run:a2 a earl:Assertion ;
+  earl:result run:r2 ;
+  earl:test manifest:read-method-support .
+run:r2 a earl:TestResult ; earl:outcome earl:passed .
+
+run:a3 a earl:Assertion ;
+  earl:result run:r3 ;
+  earl:test manifest:content-negotiation-jsonld .
+run:r3 a earl:TestResult ; earl:outcome earl:inapplicable .
+
+manifest:cors-simple-requests a td:TestCase ;
+  dcterms:title "Server must implement the CORS protocol for simple requests" ;
+  spec:requirementReference sopr:server-cors .
+manifest:read-method-support a td:TestCase ;
+  spec:requirementReference sopr:server-method-get .
