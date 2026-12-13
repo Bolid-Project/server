@@ -85,6 +85,7 @@ vocab!(
         OIDC_ISSUER => "oidcIssuer",
         STORAGE_DESCRIPTION => "storageDescription",
         OWNER => "owner",
+        PATCH => "Patch",
         INSERT_DELETE_PATCH => "InsertDeletePatch",
         WHERE => "where",
         INSERTS => "inserts",
