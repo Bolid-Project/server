@@ -49,7 +49,8 @@ Phases 6 to 9 each land as a separate crate behind a Cargo feature.
 | `crates/bolid-ldp` | Solid/LDP semantics independent of HTTP framework and storage: `ResourcePath` (slash semantics, auxiliary `.acl`/`.meta` paths), `Link`/`Allow` headers, conditional requests, `Accept` negotiation (`accept::choose`), `Slug` sanitising, container triples |
 | `crates/bolid-rdf` | `Format` (the seven RDF syntaxes, strict media-type mapping) and `parse`/`serialize` of a `Document` (quads + prefixes) via `oxrdfio`. JSON-LD remote contexts are never fetched |
 | `crates/bolid-auth` | `Authenticator::authenticate` turns `Authorization: DPoP` + `DPoP` headers into `Credentials` (`Anonymous` or `Agent { webid, client_id, issuer }`). Verifies the token (issuer keys via OpenID discovery, `aud` solid, `exp`, `cnf.jkt`, `webid`), the DPoP proof (key thumbprint, `htm`, `htu`, `iat` window, `ath` when present, `jti` replay) and the WebID's `solid:oidcIssuer`. Fetches go through the `Fetch` trait: `HttpFetch` allows https, or http on loopback only. Feature `testing` has a fake provider (`TestIdp`, `StubFetch`) |
-| `crates/bolid-patch` | `Patch::parse` (by media type: `text/n3`, `application/sparql-update`) and `Patch::apply` to an `oxrdf::Dataset`. `PatchError` maps to 415/400/422/409. N3 Patch `where` is evaluated as a SPARQL BGP with `spareval`; SPARQL LOAD/CLEAR/CREATE/DROP are refused (422) |
+| `crates/bolid-wac` | `Wac::access(path, Requester)` returns the modes granted to the requester and to the public (`Access`, rendered as `WAC-Allow`). Finds the effective ACL (own `.acl`, else nearest ancestor's `acl:default`), matches `acl:agent`/`agentClass`/local `agentGroup`, `acl:ClientCondition`/`IssuerCondition`, and `acl:origin` in strict mode only. ACL resources need Control on their subject. Reads documents through the `AclStore` trait; `owner_acl` and `grants_control` serve the root ACL |
+| `crates/bolid-patch` | `Patch::parse` (by media type: `text/n3`, `application/sparql-update`), `Patch::effects` (reads/inserts/deletes, for WAC) and `Patch::apply` to an `oxrdf::Dataset`. `PatchError` maps to 415/400/422/409. N3 Patch `where` is evaluated as a SPARQL BGP with `spareval`; SPARQL LOAD/CLEAR/CREATE/DROP are refused (422) |
 | `crates/bolid-storage` | `FsStore`: containers are directories, documents are files; names are percent-encoded and metadata sits in `!meta` sidecars (`!` never appears in an encoded name); atomic writes |
 | `crates/bolid-spec` | CLI that extracts spec requirements from RDFa and checks harness EARL reports against them |
 | `spec/specs.txt` | The specs we track, one `<name> <IRI>` per line |
@@ -60,8 +61,7 @@ Phases 6 to 9 each land as a separate crate behind a Cargo feature.
 | `bolid.example.toml` | Example configuration file |
 | `shell.nix` | Pinned Nix dev shell: Rust toolchain plus curl, jq and the Docker CLI |
 
-Planned crates (from the plan, not yet created): `bolid-wac`. Keep spec logic in library crates
-and keep `bolid-server` a thin HTTP layer.
+Keep spec logic in library crates and keep `bolid-server` a thin HTTP layer.
 
 ## Commands
 
@@ -87,7 +87,7 @@ cargo llvm-cov --workspace --summary-only   # needs cargo-llvm-cov + llvm-tools-
 Run the server:
 
 ```sh
-cargo run -p bolid-server -- --bind 127.0.0.1:3000 --base-url http://localhost:3000/ --storage-root ./data
+cargo run -p bolid-server -- --bind 127.0.0.1:3000 --base-url http://localhost:3000/ --storage-root ./data --owner '<your WebID>'
 ```
 
 Config precedence: defaults, then the TOML file from `--config`, then flags or
@@ -97,7 +97,8 @@ Conformance (needs Docker, `curl`, `jq`):
 
 ```sh
 cargo build --release -p bolid-server -p bolid-spec
-target/release/bolid &
+mkdir -p data/test
+target/release/bolid --storage-root data --owner 'http://localhost:3001/alice/profile/card#me' &
 conformance/run.sh
 target/release/bolid-spec check --requirements spec/requirements/*.ttl --report reports/report.ttl
 ```
@@ -129,10 +130,20 @@ spec/update-requirements.sh target/debug/bolid-spec
   named graphs to a graph-only format is a 409.
 - **Authentication** runs as middleware before every handler
   (`bolid-server/src/auth.rs`); handlers read the `Credentials` request
-  extension. No `Authorization` header means anonymous, which is still
-  allowed until WAC lands. Invalid credentials are a 401 with
+  extension. No `Authorization` header means anonymous. Invalid credentials
+  are a 401 with
   `WWW-Authenticate: DPoP realm=..., algs=..., error=...`. `jsonwebtoken` is
   pinned to `~10.3` because later versions need Rust 1.88 (MSRV is 1.85).
+- **Authorization** (WAC) runs in the handlers in `ldp.rs`, under the same
+  lock as the operation: GET/HEAD need Read; PUT needs Write to replace and
+  Append to create; POST needs Append on the container; PATCH needs Append
+  to insert, Read for conditions and deletes, Write to delete; DELETE needs
+  Write on the resource and its container. Denied: 401 with a DPoP challenge
+  when anonymous, 403 otherwise. A missing target is a 404 only for callers
+  with Read. ACL resources must be RDF and belong to an existing resource;
+  the root ACL cannot be deleted and must keep granting Control. No root ACL
+  means everything is denied: `--owner` writes one at startup. Tests build
+  pods with a public root ACL (`Pod::new`) or Alice's (`WacPod`).
 - **RDF**: use the oxigraph family (`oxrdf`, `oxrdfio` over `oxttl`/`oxjsonld`/`oxrdfxml`,
   `spargebra`, `spareval`). Refer to IRIs through `bolid-vocab` constants, not
   string literals; add terms there when a feature needs them.
@@ -157,8 +168,8 @@ spec/update-requirements.sh target/debug/bolid-spec
 - The CTH uses a Community Solid Server container as the IdP for the `alice`
   and `bob` test users (`conformance/create-users.sh`).
 - The reports directory must be world-writable (`run.sh` handles it).
-- `run.sh` creates the `/test/` container with a plain PUT before the run
-  (possible only while anonymous writes are allowed; revisit in phase 5).
-- WAC tests use `retry until` on the expected 403, so until phase 5 each one
-  retries 3 times (~3 s) and fails: about 800 such requests make a full
-  run take around 45 minutes.
+- Alice must own the pod (`--owner http://localhost:3001/alice/profile/card#me`)
+  and `/test/` must exist before the run: CI creates it with `mkdir` in the
+  storage root, since anonymous requests can no longer write.
+- WAC tests use `retry until` on the expected status, so every failing one
+  retries 3 times (~3 s) before failing.

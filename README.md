@@ -4,15 +4,19 @@ A [Solid](https://solidproject.org/) pod server written in Rust.
 
 The goal is to cover every specification on [solidproject.org/TR](https://solidproject.org/TR/),
 delivered in phases, with the official conformance tests running on every commit.
-This is **phase 4**: LDP over the filesystem with RDF content negotiation,
-PATCH and Solid-OIDC authentication. You can create, read, replace and delete
+This is **phase 5**: LDP over the filesystem with RDF content negotiation,
+PATCH, Solid-OIDC authentication and Web Access Control. You can create, read, replace and delete
 resources and containers. RDF documents (Turtle, JSON-LD, N-Triples, N-Quads,
 TriG, N3, RDF/XML) are checked for syntax on write, can be read back in any of
 those formats through `Accept`, and can be patched with N3 Patch or SPARQL
 Update. Clients presenting DPoP-bound Solid-OIDC tokens are identified by their
-WebID, and invalid credentials get a 401. There is **no access control yet**:
-anyone who can reach the server, authenticated or not, can read and write
-everything, so only run it on a trusted network.
+WebID, and invalid credentials get a 401. Every request is authorized with
+[Web Access Control](https://solidproject.org/TR/wac): ACL resources (`.acl`)
+grant modes to agents, groups and agent classes, resources inherit
+`acl:default` Authorizations from their containers, and responses carry
+`WAC-Allow`. Start the server with `--owner <your WebID>` the first time: it
+writes a root ACL giving that WebID full control. Without a root ACL every
+request is refused.
 
 ## Layout
 
@@ -22,6 +26,7 @@ everything, so only run it on a trusted network.
 | `crates/bolid-vocab` | IRI constants for the RDF vocabularies the Solid specs use |
 | `crates/bolid-ldp` | Solid/LDP semantics: paths and slash rules, `Link` headers, preconditions, `Accept` negotiation, `Slug` |
 | `crates/bolid-auth` | Solid-OIDC authentication: DPoP-bound access tokens, DPoP proofs, WebID issuer checks |
+| `crates/bolid-wac` | Web Access Control: effective ACL, Authorization matching, access modes |
 | `crates/bolid-patch` | N3 Patch and SPARQL Update applied to an RDF dataset |
 | `crates/bolid-rdf` | Parsing and serialization of every RDF format the Solid specs use |
 | `crates/bolid-storage` | Filesystem storage for resources and their metadata |
@@ -38,7 +43,8 @@ conformance scripts. Conformance runs still need a Docker daemon on the host.
 ## Running the server
 
 ```sh
-cargo run -p bolid-server -- --bind 127.0.0.1:3000 --base-url http://localhost:3000/ --storage-root ./data
+cargo run -p bolid-server -- --bind 127.0.0.1:3000 --base-url http://localhost:3000/ \
+  --storage-root ./data --owner 'https://you.example/profile/card#me'
 ```
 
 Configuration comes from defaults, then an optional TOML file (`--config`, see
@@ -71,7 +77,8 @@ for the test users `alice` and `bob`. To run it locally you need Docker, `curl` 
 
 ```sh
 cargo build --release -p bolid-server -p bolid-spec
-target/release/bolid &
+mkdir -p data/test   # the harness works in /test/
+target/release/bolid --storage-root data --owner 'http://localhost:3001/alice/profile/card#me' &
 conformance/run.sh
 target/release/bolid-spec check --requirements spec/requirements/*.ttl --report reports/report.ttl
 ```
@@ -84,8 +91,8 @@ target/release/bolid-spec check --requirements spec/requirements/*.ttl --report 
 When tests start passing, CI lists them; add them to `conformance/expected-pass.txt`
 so they are protected from regressions.
 
-The access control tests (WAC) fail until phase 5. They retry before failing,
-so a full harness run takes around 20 minutes for now.
+The harness user `alice` must own the pod (`--owner` above), and `/test/`
+must exist before the run, since only alice may create it.
 
 ### Spec requirements
 

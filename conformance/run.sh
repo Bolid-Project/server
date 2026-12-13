@@ -37,13 +37,16 @@ docker run -d --name "$idp_name" --network host "$css_image" -p "$idp_port" -b "
 curl -sf -o /dev/null --retry 60 --retry-connrefused --retry-delay 1 --retry-all-errors "${idp_url}.account/"
 
 echo "Checking server under test at $bolid_url"
-curl -sf -o /dev/null --retry 30 --retry-connrefused --retry-delay 1 "$bolid_url/"
+# Any HTTP answer will do: the root is not public.
+curl -s -o /dev/null --retry 30 --retry-connrefused --retry-delay 1 "$bolid_url/"
 
-# The harness expects the test container to exist and to advertise its ACL.
-# There is no authentication yet, so a plain PUT creates it.
+# The harness expects the test container to exist and alice to have Control
+# over it. Start Bolid with --owner "${idp_url}alice/profile/card#me" and
+# create the container in its storage first (mkdir <storage-root>/test), as
+# CI does. An anonymous HEAD only tells us the container is not public.
 status=$(curl -s -o /dev/null -w '%{http_code}' -I "$bolid_url/test/")
 case $status in
-  200) ;;
+  200|401|403) ;;
   404) curl -sSf -o /dev/null -X PUT -H 'Content-Type: text/turtle' "$bolid_url/test/" ;;
   *) echo "unexpected status $status for $bolid_url/test/" >&2; exit 1 ;;
 esac

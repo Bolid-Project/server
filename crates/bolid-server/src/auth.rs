@@ -40,12 +40,25 @@ pub async fn layer(State(state): State<AppState>, mut request: Request, next: Ne
 
 /// `401` with a DPoP challenge describing the error.
 pub fn unauthorized(realm: &str, error: &AuthError) -> Response {
-    let description = error.to_string().replace(['"', '\\'], "'");
-    let challenge = format!(
-        "DPoP realm=\"{realm}\", algs=\"{ALGORITHMS}\", error=\"{}\", error_description=\"{description}\"",
-        error.code()
-    );
-    let mut r = (StatusCode::UNAUTHORIZED, format!("{error}\n")).into_response();
+    challenge(realm, Some(error))
+}
+
+/// `401` with a DPoP challenge (RFC 9449 §7.1). Without an error, the
+/// request simply carried no credentials and needs some.
+pub fn challenge(realm: &str, error: Option<&AuthError>) -> Response {
+    let mut challenge = format!("DPoP realm=\"{realm}\", algs=\"{ALGORITHMS}\"");
+    let body = match error {
+        Some(error) => {
+            let description = error.to_string().replace(['"', '\\'], "'");
+            challenge.push_str(&format!(
+                ", error=\"{}\", error_description=\"{description}\"",
+                error.code()
+            ));
+            format!("{error}\n")
+        }
+        None => "authentication required\n".to_owned(),
+    };
+    let mut r = (StatusCode::UNAUTHORIZED, body).into_response();
     let h = r.headers_mut();
     h.insert(
         header::CONTENT_TYPE,

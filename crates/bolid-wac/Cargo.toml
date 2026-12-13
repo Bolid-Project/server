@@ -1,0 +1,20 @@
+[package]
+name = "bolid-wac"
+description = "Web Access Control: effective ACL discovery, authorization matching and access modes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+bolid-ldp.workspace = true
+bolid-vocab.workspace = true
+oxrdf.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+oxttl.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true
