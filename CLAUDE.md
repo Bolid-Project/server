@@ -53,12 +53,17 @@ Phases 6 to 9 each land as a separate crate behind a Cargo feature.
 | `conformance/` | Scripts and config for the Solid Conformance Test Harness (CTH) |
 | `conformance/expected-pass.txt` | CTH test cases that pass and must keep passing |
 | `bolid.example.toml` | Example configuration file |
+| `shell.nix` | Pinned Nix dev shell: Rust toolchain plus curl, jq and the Docker CLI |
 
 Planned crates (from the plan, not yet created): `bolid-ldp`, `bolid-rdf`,
 `bolid-storage`, `bolid-auth`, `bolid-wac`. Keep spec logic in library crates
 and keep `bolid-server` a thin HTTP layer.
 
 ## Commands
+
+With Nix, run `nix-shell` first (or `nix-shell --run '<cmd>'`) to get the
+pinned toolchain and script dependencies. To bump it, update the nixpkgs `rev`
+and `sha256` in `shell.nix`.
 
 Run these before every commit; CI runs the same ones with `RUSTFLAGS=-D warnings`.
 
