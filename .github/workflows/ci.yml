@@ -28,6 +28,55 @@ jobs:
       - run: cargo clippy --workspace --all-targets
       - run: cargo test --workspace
 
+  coverage:
+    name: Code coverage
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Upload to GitHub Code Quality, which the "Restrict code coverage" rule reads.
+      code-quality: write
+    steps:
+      # Check out the PR head, not the merge commit, so line numbers match the diff.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: taiki-e/install-action@cargo-llvm-cov
+      - uses: Swatinem/rust-cache@v2
+      - name: Run tests with coverage
+        run: cargo llvm-cov --workspace --no-report
+      - name: Write reports
+        run: |
+          mkdir -p coverage
+          cargo llvm-cov report --cobertura --output-path coverage/cobertura.xml
+          cargo llvm-cov report --lcov --output-path coverage/lcov.info
+          cargo llvm-cov report --html --output-dir coverage
+          {
+            echo '## Code coverage'
+            echo
+            echo '```'
+            cargo llvm-cov report --summary-only
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage
+          path: coverage/
+      - name: Upload coverage to GitHub
+        # Fork PRs get a read-only token and cannot upload.
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/upload-code-coverage@v1
+        with:
+          file: coverage/cobertura.xml
+          language: Rust
+          label: code-coverage/cargo-llvm-cov
+      # Same threshold as the main ruleset's "Restrict code coverage" rule, so the
+      # failure shows in CI too. Do not lower it to get green: add tests.
+      - name: Require 80% line coverage
+        run: cargo llvm-cov report --summary-only --fail-under-lines 80
+
   requirements:
     name: Spec requirements
     runs-on: ubuntu-latest
