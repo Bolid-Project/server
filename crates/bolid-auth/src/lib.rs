@@ -44,8 +44,9 @@ pub struct Agent {
     pub webid: String,
     /// The client application (`client_id` or `azp` claim), if named.
     pub client_id: Option<String>,
-    /// The OpenID provider that issued the token.
-    pub issuer: String,
+    /// The OpenID provider that issued the token; `None` when the agent
+    /// proved its identity without one (HttpSig).
+    pub issuer: Option<String>,
 }
 
 /// What the authenticator needs from a request.
@@ -165,7 +166,7 @@ impl Authenticator {
         Ok(Credentials::Agent(Agent {
             webid: claims.webid,
             client_id: claims.client_id,
-            issuer,
+            issuer: Some(issuer),
         }))
     }
 

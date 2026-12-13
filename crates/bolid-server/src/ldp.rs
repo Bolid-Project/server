@@ -19,12 +19,13 @@ use bolid_patch::{Patch, PatchError};
 use bolid_rdf::{Document, Format};
 use bolid_storage::{DeleteOutcome, DocumentMeta, Entry, FsStore, StoreError, WriteOutcome};
 use bolid_vocab::{acl, ldp, pim};
-use bolid_wac::{Access, Modes, Requester, Wac};
+use bolid_wac::{Access, Modes, Requester};
 use oxrdf::{Dataset, QuadRef};
 
 use crate::AppState;
 use crate::changes::{self, Change};
-use crate::wac::{StoreAcls, default_graph, requester};
+use crate::config::AccessSystem;
+use crate::wac::{default_graph, requester};
 
 pub async fn handle(
     State(state): State<AppState>,
@@ -105,12 +106,9 @@ struct Caller<'a> {
 impl Caller<'_> {
     /// Modes granted on `path` to the caller and to the public.
     async fn access(&self, state: &AppState, path: &ResourcePath) -> Result<Access, Failure> {
-        let acls = StoreAcls {
-            store: &state.store,
-            base_url: &state.base_url,
-        };
-        Ok(Wac::new(&acls, &state.base_url, &state.wac)
-            .access(path, &self.who)
+        Ok(state
+            .access
+            .access(&state.store, &state.base_url, path, &self.who)
             .await?)
     }
 
@@ -659,6 +657,38 @@ fn method_not_allowed(state: &AppState, path: &ResourcePath) -> Response {
     r
 }
 
+/// Links describing an ACL resource: the access conditions WAC supports,
+/// or, for an ACP Access Control Resource, its type and the access modes and
+/// context attributes the engine supports (ACP §7.2).
+fn acl_resource_links(state: &AppState) -> Vec<String> {
+    let link = |target: &str, rel: &str| format!("<{target}>; rel=\"{rel}\"");
+    match state.access.system() {
+        // server-link-condition: every ACL resource can be an effective one.
+        AccessSystem::Wac => bolid_wac::SUPPORTED_CONDITIONS
+            .iter()
+            .map(|c| link(c.as_str(), acl::CONDITION.as_str()))
+            .collect(),
+        #[cfg(feature = "acp")]
+        AccessSystem::Acp => std::iter::once(link(
+            bolid_vocab::acp::ACCESS_CONTROL_RESOURCE.as_str(),
+            "type",
+        ))
+        .chain(
+            bolid_acp::SUPPORTED_MODES
+                .iter()
+                .map(|m| link(m.as_str(), bolid_vocab::acp::GRANT.as_str())),
+        )
+        .chain(
+            bolid_acp::SUPPORTED_ATTRIBUTES
+                .iter()
+                .map(|a| link(a.as_str(), bolid_vocab::acp::ATTRIBUTE.as_str())),
+        )
+        .collect(),
+        #[cfg(not(feature = "acp"))]
+        AccessSystem::Acp => Vec::new(),
+    }
+}
+
 /// Headers every response about a resource carries: Link, Allow, Accept-Post,
 /// Accept-Put, Accept-Patch.
 fn add_resource_headers(h: &mut HeaderMap, state: &AppState, path: &ResourcePath) {
@@ -674,13 +704,7 @@ fn add_resource_headers(h: &mut HeaderMap, state: &AppState, path: &ResourcePath
         h.append(header::LINK, v);
     }
     if path.auxiliary_kind() == Some(AuxiliaryKind::Acl) {
-        // server-link-condition: every ACL resource can be an effective one.
-        for condition in bolid_wac::SUPPORTED_CONDITIONS {
-            let link = format!(
-                "<{}>; rel=\"{}\"",
-                condition.as_str(),
-                acl::CONDITION.as_str()
-            );
+        for link in acl_resource_links(state) {
             if let Ok(v) = HeaderValue::from_str(&link) {
                 h.append(header::LINK, v);
             }
@@ -858,7 +882,7 @@ async fn check_acl_write(
 /// locked for good.
 fn check_root_acl(state: &AppState, document: &Document) -> Option<Response> {
     let root = ResourcePath::root().to_iri(&state.base_url);
-    (!bolid_wac::grants_control(&default_graph(document), &root)).then(|| {
+    (!state.access.grants_control(&default_graph(document), &root)).then(|| {
         error(
             StatusCode::CONFLICT,
             "the root container's ACL must grant acl:Control on the root to some agent",

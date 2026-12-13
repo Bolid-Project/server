@@ -6,7 +6,7 @@ use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use axum::response::Response;
 use bolid_rdf::Format;
-use bolid_server::{Config, app_with_auth, open_store};
+use bolid_server::{Config, app_with_fetch, open_store};
 use http_body_util::BodyExt;
 use tower::ServiceExt;
 
@@ -68,12 +68,8 @@ impl Pod {
                 .await
                 .unwrap();
         }
-        let auth = bolid_auth::Authenticator::new(
-            std::sync::Arc::new(fetch),
-            bolid_auth::Settings::default(),
-        );
         Self {
-            app: app_with_auth(&config, store, std::sync::Arc::new(auth)),
+            app: app_with_fetch(&config, store, std::sync::Arc::new(fetch)),
             _dir: dir,
         }
     }
@@ -1255,6 +1251,17 @@ struct WacPod {
 
 impl WacPod {
     async fn new() -> Self {
+        let root = bolid_wac::owner_acl(ALICE).unwrap();
+        Self::open(Config::default(), &root, |_| {}).await
+    }
+
+    /// A pod owned by Alice with the root document `root` (an ACL or an
+    /// ACR, per `config`). `serve` can add documents to the fetcher.
+    async fn open(
+        mut config: Config,
+        root: &str,
+        serve: impl FnOnce(&bolid_auth::testing::StubFetch),
+    ) -> Self {
         let idp = bolid_auth::testing::TestIdp::new(IDP);
         let fetch = idp.fetch(ALICE);
         fetch.serve(
@@ -1262,9 +1269,10 @@ impl WacPod {
             "text/turtle",
             &format!("<{BOB}> <http://www.w3.org/ns/solid/terms#oidcIssuer> <{IDP}> ."),
         );
-        let root = bolid_wac::owner_acl(ALICE).unwrap();
+        serve(&fetch);
+        config.access.owner = Some(ALICE.to_owned());
         Self {
-            pod: Pod::open(fetch, Some(&root)).await,
+            pod: Pod::open_with(fetch, Some(root), config).await,
             idp,
         }
     }
@@ -1857,6 +1865,296 @@ async fn bootstrap_writes_the_owner_acl_once() {
     config.access.owner = Some(BOB.into());
     bolid_server::bootstrap(&config, &store).await.unwrap();
     assert_eq!(store.read(&acl).await.unwrap().unwrap(), written);
+}
+
+// --- Access Control Policy ------------------------------------------------
+
+#[cfg(feature = "acp")]
+mod acp {
+    use super::*;
+
+    const ACP: &str = "http://www.w3.org/ns/solid/acp#";
+
+    async fn acp_pod() -> WacPod {
+        let mut config = Config::default();
+        config.access.system = bolid_server::config::AccessSystem::Acp;
+        WacPod::open(config, &bolid_acp::owner_acr(ALICE).unwrap(), |_| {}).await
+    }
+
+    /// An ACR with one policy, applied to the resource and its members.
+    fn acr(policy: &str) -> String {
+        format!(
+            "@prefix acp: <{ACP}>.\n@prefix acl: <http://www.w3.org/ns/auth/acl#>.\n\
+             <#acr> acp:accessControl <#c>; acp:memberAccessControl <#c>.\n\
+             <#c> acp:apply <#p>.\n<#p> {policy}.\n"
+        )
+    }
+
+    #[tokio::test]
+    async fn the_owner_acr_protects_the_pod() {
+        let pod = acp_pod().await;
+        assert_eq!(pod.get(Some(ALICE), "/").await.status(), StatusCode::OK);
+        assert_eq!(
+            pod.get(Some(BOB), "/").await.status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(pod.get(None, "/").await.status(), StatusCode::UNAUTHORIZED);
+        let r = pod.get(Some(ALICE), "/").await;
+        assert_eq!(
+            r.headers()["wac-allow"],
+            "user=\"read write append control\",public=\"\""
+        );
+    }
+
+    #[tokio::test]
+    async fn acrs_are_linked_and_describe_the_engine() {
+        // acp: Link rel="acl" to the ACR, and the ACR's type, modes and
+        // attributes (ACP §7.1, §7.2).
+        let pod = acp_pod().await;
+        let r = pod.get(Some(ALICE), "/").await;
+        assert!(
+            links(&r)
+                .iter()
+                .any(|l| l.contains("/.acl>") && l.contains("rel=\"acl\""))
+        );
+        for method in [Method::GET, Method::OPTIONS] {
+            let r = pod.req(Some(ALICE), method.clone(), "/.acl", &[], "").await;
+            assert!(r.status().is_success(), "{method}");
+            let links = links(&r);
+            let has = |target: &str, rel: &str| {
+                links.iter().any(|l| {
+                    l.contains(&format!("<{target}>")) && l.contains(&format!("rel=\"{rel}\""))
+                })
+            };
+            assert!(
+                has(&format!("{ACP}AccessControlResource"), "type"),
+                "{links:?}"
+            );
+            for mode in ["Read", "Append", "Write", "Control"] {
+                assert!(has(
+                    &format!("http://www.w3.org/ns/auth/acl#{mode}"),
+                    &format!("{ACP}grant")
+                ));
+            }
+            for attribute in ["agent", "client", "issuer", "target"] {
+                assert!(has(
+                    &format!("{ACP}{attribute}"),
+                    &format!("{ACP}attribute")
+                ));
+            }
+            assert!(!links.iter().any(|l| l.contains("ClientCondition")));
+        }
+        // Without Control there is no access to the ACR.
+        assert_eq!(
+            pod.get(Some(BOB), "/.acl").await.status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    #[tokio::test]
+    async fn policies_grant_and_deny() {
+        let pod = acp_pod().await;
+        let r = pod
+            .put(Some(ALICE), "/shared/doc.txt", "text/plain", "hi")
+            .await;
+        assert_eq!(r.status(), StatusCode::CREATED);
+        let r = pod
+            .put(
+                Some(ALICE),
+                "/shared/.acl",
+                "text/turtle",
+                &acr(&format!(
+                    "acp:allow acl:Read, acl:Write; acp:anyOf [ acp:agent <{BOB}> ], [ acp:agent acp:PublicAgent ]"
+                )),
+            )
+            .await;
+        assert!(r.status().is_success(), "{}", r.status());
+        // The root's member Access Control still applies below /shared/.
+        assert_eq!(
+            pod.get(Some(ALICE), "/shared/doc.txt").await.status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            pod.get(None, "/shared/doc.txt").await.status(),
+            StatusCode::OK
+        );
+        let r = pod
+            .put(Some(BOB), "/shared/doc.txt", "text/plain", "bob")
+            .await;
+        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+        // Deny Write to Bob on one document.
+        let r = pod
+            .put(
+                Some(ALICE),
+                "/shared/doc.txt.acl",
+                "text/turtle",
+                &acr(&format!(
+                    "acp:deny acl:Write; acp:allOf [ acp:agent <{BOB}> ]"
+                )),
+            )
+            .await;
+        assert!(r.status().is_success(), "{}", r.status());
+        let r = pod
+            .put(Some(BOB), "/shared/doc.txt", "text/plain", "again")
+            .await;
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            pod.get(Some(BOB), "/shared/doc.txt").await.status(),
+            StatusCode::OK
+        );
+    }
+
+    #[tokio::test]
+    async fn the_root_acr_must_keep_control() {
+        let pod = acp_pod().await;
+        let r = pod
+            .put(
+                Some(ALICE),
+                "/.acl",
+                "text/turtle",
+                &acr("acp:allow acl:Read; acp:anyOf [ acp:agent acp:PublicAgent ]"),
+            )
+            .await;
+        assert_eq!(r.status(), StatusCode::CONFLICT);
+        let r = pod
+            .put(
+                Some(ALICE),
+                "/.acl",
+                "text/turtle",
+                &acr("acp:allow acl:Read, acl:Control; acp:anyOf [ acp:agent acp:OwnerAgent ]"),
+            )
+            .await;
+        assert!(r.status().is_success(), "{}", r.status());
+        assert_eq!(pod.get(Some(ALICE), "/").await.status(), StatusCode::OK);
+        assert_eq!(
+            pod.get(Some(BOB), "/").await.status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    #[tokio::test]
+    async fn bootstrap_writes_an_owner_acr() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.storage.root = dir.path().to_owned();
+        config.access.system = bolid_server::config::AccessSystem::Acp;
+        config.access.owner = Some(ALICE.into());
+        let store = open_store(&config).await.unwrap();
+        bolid_server::bootstrap(&config, &store).await.unwrap();
+        let acr = bolid_ldp::ResourcePath::parse("/.acl").unwrap();
+        let written = String::from_utf8(store.read(&acr).await.unwrap().unwrap().to_vec()).unwrap();
+        assert!(written.contains("acp:AccessControlResource") && written.contains(ALICE));
+    }
+}
+
+// --- HttpSig authentication --------------------------------------------------
+
+#[cfg(feature = "httpsig")]
+mod httpsig {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use bolid_httpsig::testing::TestKey;
+
+    use super::*;
+
+    const KEYID: &str = "https://alice.example/keys/1#key";
+
+    fn key() -> TestKey {
+        TestKey::new(ALICE, KEYID)
+    }
+
+    async fn pod() -> WacPod {
+        WacPod::open(
+            Config::default(),
+            &bolid_wac::owner_acl(ALICE).unwrap(),
+            |fetch| {
+                fetch.serve(
+                    "https://alice.example/keys/1",
+                    "application/ld+json",
+                    &key().key_document(),
+                );
+                fetch.serve(
+                    "https://alice.example/profile/card",
+                    "text/turtle",
+                    &format!(
+                        "{}\n<{ALICE}> <http://www.w3.org/ns/solid/terms#oidcIssuer> <{IDP}> .",
+                        key().profile()
+                    ),
+                );
+            },
+        )
+        .await
+    }
+
+    fn now() -> i64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
+    }
+
+    async fn signed(pod: &WacPod, method: Method, path: &str, signed_path: &str) -> Response {
+        let mut headers = http::HeaderMap::new();
+        key().sign(
+            method.as_str(),
+            &format!("{BASE}{}", &signed_path[1..]),
+            now(),
+            &mut headers,
+        );
+        let mut builder = Request::builder().method(method).uri(path);
+        for (name, value) in &headers {
+            builder = builder.header(name, value);
+        }
+        pod.pod.send(builder.body(Body::empty()).unwrap()).await
+    }
+
+    #[tokio::test]
+    async fn signed_requests_authenticate_the_key_controller() {
+        let pod = pod().await;
+        let r = signed(&pod, Method::GET, "/", "/").await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(
+            r.headers()["wac-allow"],
+            "user=\"read write append control\",public=\"\""
+        );
+    }
+
+    #[tokio::test]
+    async fn bad_signatures_get_an_httpsig_challenge() {
+        let pod = pod().await;
+        let r = signed(&pod, Method::GET, "/", "/elsewhere").await;
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+        let challenges = header_values(r.headers(), header::WWW_AUTHENTICATE);
+        assert!(
+            challenges.iter().any(|c| c.starts_with("DPoP ")),
+            "{challenges:?}"
+        );
+        assert!(
+            challenges
+                .iter()
+                .any(|c| c.starts_with("HttpSig ") && c.contains("error=\"invalid_signature\"")),
+            "{challenges:?}"
+        );
+        assert!(r.headers().contains_key("accept-signature"));
+    }
+
+    #[tokio::test]
+    async fn anonymous_requests_are_offered_httpsig() {
+        let pod = pod().await;
+        let r = pod.get(None, "/").await;
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+        let challenges = header_values(r.headers(), header::WWW_AUTHENTICATE);
+        assert!(
+            challenges.iter().any(|c| c.starts_with("HttpSig realm=")),
+            "{challenges:?}"
+        );
+        assert!(
+            r.headers()["accept-signature"]
+                .to_str()
+                .unwrap()
+                .contains("\"@method\"")
+        );
+    }
 }
 
 // --- Notifications (Solid Notifications Protocol, channels, Solid-PREP) ----

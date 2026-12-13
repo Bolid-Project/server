@@ -70,17 +70,22 @@ pub fn requester<'a>(credentials: &'a Credentials, headers: &'a HeaderMap) -> Re
         Credentials::Agent(agent) => Requester {
             webid: Some(&agent.webid),
             client_id: agent.client_id.as_deref(),
-            issuer: Some(&agent.issuer),
+            issuer: agent.issuer.as_deref(),
             origin,
         },
     }
 }
 
-/// Writes the root container's ACL if there is none: Read, Write and
-/// Control for `owner` on everything (server-root-container-acl). Without an
+/// Writes the root container's ACL (or ACR, with ACP) if there is none:
+/// Read, Write and Control for `owner` on everything
+/// (server-root-container-acl). Without an
 /// owner nothing is written, and the pod denies every request until someone
 /// writes `/.acl` on disk.
-pub async fn bootstrap(store: &FsStore, owner: Option<&str>) -> anyhow::Result<()> {
+pub async fn bootstrap(
+    store: &FsStore,
+    access: &crate::access::Authorizer,
+    owner: Option<&str>,
+) -> anyhow::Result<()> {
     let root_acl = ResourcePath::root()
         .auxiliary(AuxiliaryKind::Acl)
         .expect("the root is not auxiliary");
@@ -94,11 +99,12 @@ pub async fn bootstrap(store: &FsStore, owner: Option<&str>) -> anyhow::Result<(
         );
         return Ok(());
     };
-    let acl = bolid_wac::owner_acl(owner)
+    let acl = access
+        .owner_document(owner)
         .ok_or_else(|| anyhow::anyhow!("the owner {owner:?} is not a valid IRI"))?;
     store
         .put_document(&root_acl, Format::Turtle.media_type(), Bytes::from(acl))
         .await?;
-    tracing::info!(%owner, "created the root ACL: the owner controls the pod");
+    tracing::info!(%owner, system = ?access.system(), "created the root ACL: the owner controls the pod");
     Ok(())
 }

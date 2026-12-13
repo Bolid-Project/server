@@ -4,8 +4,9 @@ A [Solid](https://solidproject.org/) pod server written in Rust.
 
 The goal is to cover every specification on [solidproject.org/TR](https://solidproject.org/TR/),
 delivered in phases, with the official conformance tests running on every commit.
-This is **phase 6**: LDP over the filesystem with RDF content negotiation,
-PATCH, Solid-OIDC authentication, Web Access Control and notifications. You can create, read, replace and delete
+This is **phase 7**: LDP over the filesystem with RDF content negotiation,
+PATCH, Solid-OIDC and HttpSig authentication, Web Access Control or Access
+Control Policy, and notifications. You can create, read, replace and delete
 resources and containers. RDF documents (Turtle, JSON-LD, N-Triples, N-Quads,
 TriG, N3, RDF/XML) are checked for syntax on write, can be read back in any of
 those formats through `Accept`, and can be patched with N3 Patch or SPARQL
@@ -17,6 +18,13 @@ grant modes to agents, groups and agent classes, resources inherit
 `WAC-Allow`. Start the server with `--owner <your WebID>` the first time: it
 writes a root ACL giving that WebID full control. Without a root ACL every
 request is refused.
+
+Instead of WAC, a pod can use [Access Control Policy](https://solidproject.org/TR/acp)
+(`--access-system acp`, feature `acp`): its `.acl` resources are then Access
+Control Resources, and `--owner` writes a root ACR. Agents can also sign
+requests with [HttpSig](https://solid.github.io/httpsig/) (feature `httpsig`):
+an HTTP Message Signature whose `keyid` is the URL of a key that the agent's
+WebID profile lists.
 
 Clients can follow changes with the
 [Solid Notifications Protocol](https://solidproject.org/TR/notifications-protocol):
@@ -36,6 +44,8 @@ channels are kept in memory and end when the server restarts.
 | `crates/bolid-vocab` | IRI constants for the RDF vocabularies the Solid specs use |
 | `crates/bolid-ldp` | Solid/LDP semantics: paths and slash rules, `Link` headers, preconditions, `Accept` negotiation, `Slug` |
 | `crates/bolid-auth` | Solid-OIDC authentication: DPoP-bound access tokens, DPoP proofs, WebID issuer checks |
+| `crates/bolid-acp` | Access Control Policy: effective policies, matchers, granted modes |
+| `crates/bolid-httpsig` | HttpSig authentication: HTTP Message Signatures with `keyid` URLs |
 | `crates/bolid-wac` | Web Access Control: effective ACL, Authorization matching, access modes |
 | `crates/bolid-notifications` | Notification channels, subscription requests, the event hub and Solid-PREP framing |
 | `crates/bolid-patch` | N3 Patch and SPARQL Update applied to an RDF dataset |

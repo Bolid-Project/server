@@ -110,3 +110,9 @@ ldnc:subscription-server-subscription-response bolid:status bolid:Implemented .
 ldnc:notification-sender-notification-message-data-model bolid:status bolid:Implemented .
 ldnc:subscription-client-subscription-request bolid:status bolid:NotApplicable .
 ldnc:notification-receiver-notification-message-data-model bolid:status bolid:NotApplicable .
+
+# Phase 7: Access Control Policy (feature `acp`, `[access] system = "acp"`)
+# and HttpSig authentication (feature `httpsig`). Neither spec publishes
+# machine-readable requirements yet, and the CTH runs its access control
+# suite against WAC only; crates/bolid-acp, crates/bolid-httpsig and the
+# `acp`/`httpsig` modules of crates/bolid-server/tests/http.rs cover them.

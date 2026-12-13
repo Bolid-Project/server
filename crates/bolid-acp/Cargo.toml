@@ -1,0 +1,20 @@
+[package]
+name = "bolid-acp"
+description = "Access Control Policy: effective policies, matchers and granted access modes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+bolid-ldp.workspace = true
+bolid-vocab.workspace = true
+bolid-wac.workspace = true
+oxrdf.workspace = true
+
+[dev-dependencies]
+oxttl.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true
