@@ -12,9 +12,12 @@
 @prefix sopr: <https://solidproject.org/TR/protocol#> .
 @prefix wac: <https://solidproject.org/TR/wac#> .
 
-# Phase 1: plain LDP. Each of these has every harness test that references it
-# passing (CI run on 2026-12-13). Requirements whose tests still fail because
-# they need authentication, RDF parsing or PATCH stay planned.
+# Phases 1-3: LDP, RDF content negotiation, PATCH. Every harness test that
+# references one of these passes (CI runs on 2026-12-13). Requirements with no
+# harness test (the N3 Patch rules) are covered by the in-process tests in
+# crates/bolid-patch and crates/bolid-server/tests/http.rs. Requirements whose
+# tests still fail because they need authentication or WAC stay planned.
+sopr:server-accept-headers bolid:status bolid:Implemented .
 sopr:server-allow-methods bolid:status bolid:Implemented .
 sopr:server-cors-accept-acah bolid:status bolid:Implemented .
 sopr:server-cors-enumerate bolid:status bolid:Implemented .
@@ -22,8 +25,26 @@ sopr:server-delete-protect-nonempty-container bolid:status bolid:Implemented .
 sopr:server-delete-remove-containment bolid:status bolid:Implemented .
 sopr:server-description-resource-max bolid:status bolid:Implemented .
 sopr:server-method-not-allowed bolid:status bolid:Implemented .
+sopr:server-patch-n3-accept bolid:status bolid:Implemented .
+sopr:server-patch-n3-advertise bolid:status bolid:Implemented .
+sopr:server-patch-n3-blank-nodes bolid:status bolid:Implemented .
+sopr:server-patch-n3-deletes bolid:status bolid:Implemented .
+sopr:server-patch-n3-formulae bolid:status bolid:Implemented .
+sopr:server-patch-n3-inserts bolid:status bolid:Implemented .
+sopr:server-patch-n3-invalid bolid:status bolid:Implemented .
+sopr:server-patch-n3-patch-identifier bolid:status bolid:Implemented .
+sopr:server-patch-n3-patches bolid:status bolid:Implemented .
+sopr:server-patch-n3-semantics bolid:status bolid:Implemented .
+sopr:server-patch-n3-semantics-deletions-non-empty-all-triples bolid:status bolid:Implemented .
+sopr:server-patch-n3-semantics-no-mapping bolid:status bolid:Implemented .
+sopr:server-patch-n3-single bolid:status bolid:Implemented .
+sopr:server-patch-n3-type bolid:status bolid:Implemented .
+sopr:server-patch-n3-variables bolid:status bolid:Implemented .
+sopr:server-patch-n3-where bolid:status bolid:Implemented .
 sopr:server-post-target-not-found bolid:status bolid:Implemented .
 sopr:server-post-uri-assignment bolid:status bolid:Implemented .
+sopr:server-protect-containment bolid:status bolid:Implemented .
+sopr:server-put-patch-intermediate-containers bolid:status bolid:Implemented .
 sopr:server-representation-turtle-jsonld bolid:status bolid:Implemented .
 sopr:server-safe-methods bolid:status bolid:Implemented .
 sopr:server-uri-trailing-slash-distinct bolid:status bolid:Implemented .
