@@ -17,6 +17,12 @@ does not store data or authenticate anyone yet.
 | `spec/` | Spec list, extracted requirements, and our implementation status per requirement |
 | `conformance/` | Scripts and config to run the Solid Conformance Test Harness |
 
+## Development environment
+
+With Nix, `nix-shell` gives you the pinned Rust toolchain (cargo, rustc,
+rustfmt, clippy, rust-analyzer) plus curl, jq and the Docker CLI used by the
+conformance scripts. Conformance runs still need a Docker daemon on the host.
+
 ## Running the server
 
 ```sh
