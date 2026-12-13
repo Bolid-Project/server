@@ -28,3 +28,6 @@ rustc-ice-*.txt
 
 # Default pod storage when running locally
 /data/
+
+# Coverage reports (cargo llvm-cov)
+/coverage/

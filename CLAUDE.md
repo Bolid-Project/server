@@ -75,6 +75,13 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
+Coverage (the CI `Code coverage` job fails under 80% line coverage; never
+lower the threshold, add tests instead):
+
+```sh
+cargo llvm-cov --workspace --summary-only   # needs cargo-llvm-cov + llvm-tools-preview
+```
+
 Run the server:
 
 ```sh

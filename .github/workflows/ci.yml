@@ -28,6 +28,40 @@ jobs:
       - run: cargo clippy --workspace --all-targets
       - run: cargo test --workspace
 
+  coverage:
+    name: Code coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: taiki-e/install-action@cargo-llvm-cov
+      - uses: Swatinem/rust-cache@v2
+      - name: Run tests with coverage
+        run: cargo llvm-cov --workspace --no-report
+      - name: Write reports
+        run: |
+          mkdir -p coverage
+          cargo llvm-cov report --cobertura --output-path coverage/cobertura.xml
+          cargo llvm-cov report --lcov --output-path coverage/lcov.info
+          cargo llvm-cov report --html --output-dir coverage
+          {
+            echo '## Code coverage'
+            echo
+            echo '```'
+            cargo llvm-cov report --summary-only
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage
+          path: coverage/
+      # The 80% gate. Make "Code coverage" a required check on main so PRs under
+      # it cannot merge. Do not lower the threshold to get green: add tests.
+      - name: Require 80% line coverage
+        run: cargo llvm-cov report --summary-only --fail-under-lines 80
+
   requirements:
     name: Spec requirements
     runs-on: ubuntu-latest
