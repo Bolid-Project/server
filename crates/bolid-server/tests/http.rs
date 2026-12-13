@@ -6,7 +6,7 @@ use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use axum::response::Response;
 use bolid_rdf::Format;
-use bolid_server::{Config, app, open_store};
+use bolid_server::{Config, app, app_with_auth, open_store};
 use http_body_util::BodyExt;
 use tower::ServiceExt;
 
@@ -25,6 +25,22 @@ impl Pod {
         let store = open_store(&config).await.unwrap();
         Self {
             app: app(&config, store),
+            _dir: dir,
+        }
+    }
+
+    /// A pod that trusts a fake identity provider (see `bolid_auth::testing`).
+    async fn with_auth(fetch: bolid_auth::testing::StubFetch) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.storage.root = dir.path().to_owned();
+        let store = open_store(&config).await.unwrap();
+        let auth = bolid_auth::Authenticator::new(
+            std::sync::Arc::new(fetch),
+            bolid_auth::Settings::default(),
+        );
+        Self {
+            app: app_with_auth(&config, store, std::sync::Arc::new(auth)),
             _dir: dir,
         }
     }
@@ -1117,4 +1133,72 @@ async fn accept_patch_is_advertised_on_documents() {
     );
     let r = pod.req(Method::OPTIONS, "/", &[], "").await;
     assert!(r.headers().get("accept-patch").is_none());
+}
+
+// --- Phase 4: Solid-OIDC authentication --------------------------------------
+
+const IDP: &str = "https://idp.example/";
+const ALICE: &str = "https://alice.example/profile/card#me";
+
+#[tokio::test]
+async fn dpop_bound_tokens_authenticate() {
+    let idp = bolid_auth::testing::TestIdp::new(IDP);
+    let pod = Pod::with_auth(idp.fetch(ALICE)).await;
+    let token = idp.token(ALICE);
+    let authorization = format!("DPoP {token}");
+    let proof = idp.proof("PUT", &format!("{BASE}doc"), &token);
+    let h = [
+        ("content-type", "text/turtle"),
+        ("authorization", authorization.as_str()),
+        ("dpop", proof.as_str()),
+    ];
+    let r = pod.req(Method::PUT, "/doc", &h, "<#a> <#b> <#c> .").await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+
+    // The same proof cannot be replayed.
+    let r = pod.req(Method::PUT, "/doc", &h, "<#a> <#b> <#c> .").await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn invalid_credentials_get_a_dpop_challenge() {
+    // RFC 9449 §7.1; CORS exposes WWW-Authenticate so apps can read it.
+    let idp = bolid_auth::testing::TestIdp::new(IDP);
+    let pod = Pod::with_auth(idp.fetch(ALICE)).await;
+    let token = idp.token(ALICE);
+    let authorization = format!("DPoP {token}");
+    let wrong_url = idp.proof("GET", &format!("{BASE}other"), &token);
+    for h in [
+        vec![
+            ("authorization", authorization.as_str()),
+            ("dpop", wrong_url.as_str()),
+        ],
+        vec![("authorization", authorization.as_str())],
+        vec![("authorization", "Bearer abc")],
+    ] {
+        let mut h = h;
+        h.push(("origin", "https://app.example"));
+        let r = pod.req(Method::GET, "/", &h, "").await;
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED, "{h:?}");
+        let challenge = r.headers()[header::WWW_AUTHENTICATE].to_str().unwrap();
+        assert!(challenge.starts_with("DPoP realm="), "{challenge}");
+        assert!(challenge.contains("algs=\"ES256"), "{challenge}");
+        assert!(challenge.contains("error=\"invalid_"), "{challenge}");
+        assert_eq!(
+            r.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN],
+            "https://app.example"
+        );
+        let exposed = r.headers()[header::ACCESS_CONTROL_EXPOSE_HEADERS]
+            .to_str()
+            .unwrap();
+        assert!(exposed.contains("WWW-Authenticate"));
+    }
+}
+
+#[tokio::test]
+async fn anonymous_requests_still_work_without_access_control() {
+    let idp = bolid_auth::testing::TestIdp::new(IDP);
+    let fetch = idp.fetch(ALICE);
+    let pod = Pod::with_auth(fetch).await;
+    assert_eq!(pod.get("/").await.status(), StatusCode::OK);
 }

@@ -48,6 +48,7 @@ Phases 6 to 9 each land as a separate crate behind a Cargo feature.
 | `crates/bolid-vocab` | IRI constants (`NamedNodeRef`) for the RDF vocabularies the specs use, declared with the `vocab!` macro |
 | `crates/bolid-ldp` | Solid/LDP semantics independent of HTTP framework and storage: `ResourcePath` (slash semantics, auxiliary `.acl`/`.meta` paths), `Link`/`Allow` headers, conditional requests, `Accept` negotiation (`accept::choose`), `Slug` sanitising, container triples |
 | `crates/bolid-rdf` | `Format` (the seven RDF syntaxes, strict media-type mapping) and `parse`/`serialize` of a `Document` (quads + prefixes) via `oxrdfio`. JSON-LD remote contexts are never fetched |
+| `crates/bolid-auth` | `Authenticator::authenticate` turns `Authorization: DPoP` + `DPoP` headers into `Credentials` (`Anonymous` or `Agent { webid, client_id, issuer }`). Verifies the token (issuer keys via OpenID discovery, `aud` solid, `exp`, `cnf.jkt`, `webid`), the DPoP proof (key thumbprint, `htm`, `htu`, `iat` window, `ath` when present, `jti` replay) and the WebID's `solid:oidcIssuer`. Fetches go through the `Fetch` trait: `HttpFetch` allows https, or http on loopback only. Feature `testing` has a fake provider (`TestIdp`, `StubFetch`) |
 | `crates/bolid-patch` | `Patch::parse` (by media type: `text/n3`, `application/sparql-update`) and `Patch::apply` to an `oxrdf::Dataset`. `PatchError` maps to 415/400/422/409. N3 Patch `where` is evaluated as a SPARQL BGP with `spareval`; SPARQL LOAD/CLEAR/CREATE/DROP are refused (422) |
 | `crates/bolid-storage` | `FsStore`: containers are directories, documents are files; names are percent-encoded and metadata sits in `!meta` sidecars (`!` never appears in an encoded name); atomic writes |
 | `crates/bolid-spec` | CLI that extracts spec requirements from RDFa and checks harness EARL reports against them |
@@ -59,8 +60,7 @@ Phases 6 to 9 each land as a separate crate behind a Cargo feature.
 | `bolid.example.toml` | Example configuration file |
 | `shell.nix` | Pinned Nix dev shell: Rust toolchain plus curl, jq and the Docker CLI |
 
-Planned crates (from the plan, not yet created): `bolid-auth`,
-`bolid-wac`. Keep spec logic in library crates
+Planned crates (from the plan, not yet created): `bolid-wac`. Keep spec logic in library crates
 and keep `bolid-server` a thin HTTP layer.
 
 ## Commands
@@ -127,6 +127,12 @@ spec/update-requirements.sh target/debug/bolid-spec
   (409: containment is server-managed). A missing target is created as
   Turtle; an existing one keeps its stored format, and a patch that would add
   named graphs to a graph-only format is a 409.
+- **Authentication** runs as middleware before every handler
+  (`bolid-server/src/auth.rs`); handlers read the `Credentials` request
+  extension. No `Authorization` header means anonymous, which is still
+  allowed until WAC lands. Invalid credentials are a 401 with
+  `WWW-Authenticate: DPoP realm=..., algs=..., error=...`. `jsonwebtoken` is
+  pinned to `~10.3` because later versions need Rust 1.88 (MSRV is 1.85).
 - **RDF**: use the oxigraph family (`oxrdf`, `oxrdfio` over `oxttl`/`oxjsonld`/`oxrdfxml`,
   `spargebra`, `spareval`). Refer to IRIs through `bolid-vocab` constants, not
   string literals; add terms there when a feature needs them.
@@ -152,7 +158,7 @@ spec/update-requirements.sh target/debug/bolid-spec
   and `bob` test users (`conformance/create-users.sh`).
 - The reports directory must be world-writable (`run.sh` handles it).
 - `run.sh` creates the `/test/` container with a plain PUT before the run
-  (possible only while there is no authentication; revisit in phase 4).
+  (possible only while anonymous writes are allowed; revisit in phase 5).
 - WAC tests use `retry until` on the expected 403, so until phase 5 each one
   retries 3 times (~3 s) and fails: about 800 such requests make a full
   run take around 45 minutes.
