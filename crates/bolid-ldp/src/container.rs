@@ -2,7 +2,6 @@
 
 use bolid_vocab::{ldp, pim, rdf};
 use oxrdf::{NamedNode, Triple};
-use oxttl::TurtleSerializer;
 
 use crate::ResourcePath;
 
@@ -36,25 +35,16 @@ pub fn triples(base_url: &str, container: &ResourcePath, members: &[Member]) -> 
     out
 }
 
-/// Container representation as Turtle.
-pub fn to_turtle(base_url: &str, container: &ResourcePath, members: &[Member]) -> String {
-    let serializer = TurtleSerializer::new()
-        .with_prefix("ldp", ldp::NS)
-        .and_then(|s| s.with_prefix("pim", pim::NS))
-        .expect("static prefixes are valid");
-    let mut writer = serializer.for_writer(Vec::new());
-    for triple in triples(base_url, container, members) {
-        writer
-            .serialize_triple(&triple)
-            .expect("writing to a Vec cannot fail");
-    }
-    let bytes = writer.finish().expect("writing to a Vec cannot fail");
-    String::from_utf8(bytes).expect("Turtle output is UTF-8")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn lines(base: &str, container: &ResourcePath, members: &[Member]) -> Vec<String> {
+        triples(base, container, members)
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    }
 
     #[test]
     fn lists_members_with_types() {
@@ -67,15 +57,24 @@ mod tests {
                 path: ResourcePath::parse("/a/c.txt").unwrap(),
             },
         ];
-        let ttl = to_turtle("http://x/", &container, &members);
-        assert!(ttl.contains("ldp:contains <http://x/a/b/>"), "{ttl}");
-        assert!(ttl.contains("<http://x/a/c.txt>"), "{ttl}");
-        assert!(!ttl.contains("pim:Storage"), "{ttl}");
+        let t = lines("http://x/", &container, &members);
+        let contains = format!("<http://x/a/> <{}> <http://x/a/b/>", ldp::CONTAINS.as_str());
+        assert!(t.contains(&contains), "{t:?}");
+        let typed = format!(
+            "<http://x/a/c.txt> <{}> <{}>",
+            rdf::TYPE.as_str(),
+            ldp::RESOURCE.as_str()
+        );
+        assert!(t.contains(&typed), "{t:?}");
+        assert!(
+            !t.iter().any(|l| l.contains(pim::STORAGE.as_str())),
+            "{t:?}"
+        );
     }
 
     #[test]
     fn root_is_a_storage() {
-        let ttl = to_turtle("http://x/", &ResourcePath::root(), &[]);
-        assert!(ttl.contains("pim:Storage"), "{ttl}");
+        let t = lines("http://x/", &ResourcePath::root(), &[]);
+        assert!(t.iter().any(|l| l.contains(pim::STORAGE.as_str())), "{t:?}");
     }
 }

@@ -8,13 +8,12 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use bolid_ldp::conditional::{self, Precondition};
 use bolid_ldp::container::{self, Member};
-use bolid_ldp::{ResourcePath, headers as ldp_headers, slug};
-use bolid_storage::{DeleteOutcome, Entry, StoreError, WriteOutcome};
-use bolid_vocab::ldp;
+use bolid_ldp::{ResourcePath, accept, headers as ldp_headers, slug};
+use bolid_rdf::{Document, Format};
+use bolid_storage::{DeleteOutcome, DocumentMeta, Entry, StoreError, WriteOutcome};
+use bolid_vocab::{ldp, pim};
 
 use crate::AppState;
-
-const TURTLE: &str = "text/turtle";
 
 pub async fn handle(
     State(state): State<AppState>,
@@ -49,7 +48,7 @@ pub async fn handle(
         Method::PATCH if content_type(&headers).is_none() => Ok(missing_content_type()),
         _ => Ok(method_not_allowed(&state, &path)),
     };
-    let mut response = result.unwrap_or_else(|e| store_error(&e));
+    let mut response = result.unwrap_or_else(|e| e.into_response());
     // Handlers that describe another resource (POST's new member) set their
     // own; everything else, errors included, describes the target.
     if !response.headers().contains_key(header::ALLOW) {
@@ -63,40 +62,46 @@ async fn get(
     method: &Method,
     path: &ResourcePath,
     request: &HeaderMap,
-) -> Result<Response, StoreError> {
-    let store = &state.store;
-    let Some(entry) = store.get(path).await? else {
+) -> Result<Response, Failure> {
+    let Some(entry) = state.store.get(path).await? else {
         return Ok(error(StatusCode::NOT_FOUND, "not found"));
     };
-    // Preconditions are evaluated on metadata, so HEAD and 304/412 answers
-    // never read the body.
-    let (content_type, etag, modified, size, container_body) = match entry {
-        Entry::Document(meta) => (meta.content_type, meta.etag, meta.modified, meta.size, None),
+    let accept = request.get(header::ACCEPT).and_then(|v| v.to_str().ok());
+    let (representation, modified) = match entry {
         Entry::Container(meta) => {
-            let turtle = container_turtle(state, path).await?;
-            let etag = content_etag(turtle.as_bytes());
-            let size = turtle.len() as u64;
-            (
-                format!("{TURTLE}; charset=utf-8"),
-                etag,
-                meta.modified,
-                size,
-                Some(Bytes::from(turtle)),
-            )
+            let Some(format) = negotiate(accept, None) else {
+                return Ok(not_acceptable());
+            };
+            let bytes = container_representation(state, path, format).await?;
+            (Representation::generated(format, bytes), meta.modified)
+        }
+        Entry::Document(meta) => {
+            let modified = meta.modified;
+            match Format::from_media_type(&meta.content_type) {
+                // Non-RDF documents have a single representation.
+                None => (Representation::stored(meta), modified),
+                Some(stored) => match negotiate(accept, Some(stored)) {
+                    None => return Ok(not_acceptable()),
+                    Some(format) if format == stored => (Representation::stored(meta), modified),
+                    Some(format) => (Representation::converted(meta, format), modified),
+                },
+            }
         }
     };
 
+    // Preconditions are evaluated before any body is read or converted.
+    let etag = representation.etag.clone();
+    let stored_size = representation.size;
     let mut response = match conditional::evaluate(method, request, Some(&etag)) {
         Precondition::Proceed => {
-            let body = if *method == Method::HEAD {
-                Body::empty()
-            } else if let Some(body) = container_body {
-                Body::from(body)
-            } else {
-                match store.read(path).await? {
-                    Some(bytes) => Body::from(bytes),
-                    None => return Ok(error(StatusCode::NOT_FOUND, "not found")),
-                }
+            let Some((content_type, bytes)) = representation.load(state, path, method).await?
+            else {
+                return Ok(error(StatusCode::NOT_FOUND, "not found"));
+            };
+            let size = bytes.as_ref().map_or(stored_size, |b| b.len() as u64);
+            let body = match bytes {
+                Some(b) if *method != Method::HEAD => Body::from(b),
+                _ => Body::empty(),
             };
             let mut r = (StatusCode::OK, body).into_response();
             set(r.headers_mut(), header::CONTENT_TYPE, &content_type);
@@ -113,17 +118,131 @@ async fn get(
     Ok(response)
 }
 
+/// The representation a GET selected, before its body is loaded.
+struct Representation {
+    etag: String,
+    /// Size of the stored bytes; only meaningful for `Stored`.
+    size: u64,
+    kind: RepresentationKind,
+}
+
+enum RepresentationKind {
+    /// The document's bytes as stored.
+    Stored { content_type: String },
+    /// The stored RDF document, converted to another format.
+    Converted { from: Format, to: Format },
+    /// A generated representation (containers).
+    Generated { format: Format, bytes: Bytes },
+}
+
+impl Representation {
+    fn stored(meta: DocumentMeta) -> Self {
+        Self {
+            etag: meta.etag,
+            size: meta.size,
+            kind: RepresentationKind::Stored {
+                content_type: meta.content_type,
+            },
+        }
+    }
+
+    fn converted(meta: DocumentMeta, to: Format) -> Self {
+        let from = Format::from_media_type(&meta.content_type).expect("caller checked RDF");
+        Self {
+            etag: variant_etag(&meta.etag, to),
+            size: meta.size,
+            kind: RepresentationKind::Converted { from, to },
+        }
+    }
+
+    fn generated(format: Format, bytes: Bytes) -> Self {
+        Self {
+            etag: content_etag(&bytes),
+            size: bytes.len() as u64,
+            kind: RepresentationKind::Generated { format, bytes },
+        }
+    }
+
+    /// The content type and body. The body is `None` for a stored document
+    /// on HEAD, which needs only its size; `Ok(None)` means the document
+    /// vanished.
+    async fn load(
+        self,
+        state: &AppState,
+        path: &ResourcePath,
+        method: &Method,
+    ) -> Result<Option<(String, Option<Bytes>)>, Failure> {
+        Ok(Some(match self.kind {
+            RepresentationKind::Generated { format, bytes } => {
+                (format.media_type().to_owned(), Some(bytes))
+            }
+            RepresentationKind::Stored { content_type } if *method == Method::HEAD => {
+                (content_type, None)
+            }
+            RepresentationKind::Stored { content_type } => {
+                let Some(bytes) = state.store.read(path).await? else {
+                    return Ok(None);
+                };
+                (content_type, Some(bytes))
+            }
+            RepresentationKind::Converted { from, to } => {
+                let Some(bytes) = state.store.read(path).await? else {
+                    return Ok(None);
+                };
+                let iri = path.to_iri(&state.base_url);
+                let converted = bolid_rdf::parse(&bytes, from, &iri)
+                    .and_then(|doc| bolid_rdf::serialize(&doc, to))
+                    .map_err(|e| Failure::Rdf(path.to_string(), e))?;
+                (to.media_type().to_owned(), Some(Bytes::from(converted)))
+            }
+        }))
+    }
+}
+
+/// Picks the RDF format to answer with. The stored format, if any, wins
+/// ties so that documents are served as written when the client does not
+/// mind.
+fn negotiate(accept: Option<&str>, stored: Option<Format>) -> Option<Format> {
+    let mut offered: Vec<Format> = stored.into_iter().collect();
+    offered.extend(Format::ALL.into_iter().filter(|f| Some(*f) != stored));
+    let media_types: Vec<&str> = offered.iter().map(|f| f.media_type()).collect();
+    accept::choose(accept, &media_types).map(|i| offered[i])
+}
+
+fn not_acceptable() -> Response {
+    let offered: Vec<&str> = Format::ALL.iter().map(|f| f.media_type()).collect();
+    error(
+        StatusCode::NOT_ACCEPTABLE,
+        &format!("available media types: {}", offered.join(", ")),
+    )
+}
+
+/// Entity tag of a document converted to `format`: strong, and distinct
+/// from the stored representation's.
+fn variant_etag(stored: &str, format: Format) -> String {
+    let inner = stored.trim_start_matches("W/").trim_matches('"');
+    format!("\"{inner}-{}\"", format.short_name())
+}
+
+/// Rejects RDF bodies that do not parse. Other media types are stored as
+/// opaque bytes.
+fn check_rdf(content_type: &str, body: &[u8], iri: &str) -> Option<Response> {
+    let format = Format::from_media_type(content_type)?;
+    let e = bolid_rdf::parse(body, format, iri).err()?;
+    Some(error(StatusCode::BAD_REQUEST, &e.to_string()))
+}
+
 async fn put(
     state: &AppState,
     path: &ResourcePath,
     request: &HeaderMap,
     body: Bytes,
-) -> Result<Response, StoreError> {
+) -> Result<Response, Failure> {
     let Some(content_type) = content_type(request) else {
         return Ok(missing_content_type());
     };
     let store = &state.store;
-    let current = current_etag(state, path, request).await?;
+    let current = current_etags(state, path, request).await?;
     if let Some(r) = check_preconditions(&Method::PUT, request, current.as_deref()) {
         return Ok(r);
     }
@@ -158,6 +277,9 @@ async fn put(
             "a container must be created at a URI ending with '/'",
         ));
     }
+    if let Some(r) = check_rdf(&content_type, &body, &path.to_iri(&state.base_url)) {
+        return Ok(r);
+    }
     let (outcome, meta) = store.put_document(path, &content_type, body).await?;
     let status = match outcome {
         WriteOutcome::Created => StatusCode::CREATED,
@@ -178,9 +300,9 @@ async fn post(
     path: &ResourcePath,
     request: &HeaderMap,
     body: Bytes,
-) -> Result<Response, StoreError> {
+) -> Result<Response, Failure> {
     let store = &state.store;
-    let current = current_etag(state, path, request).await?;
+    let current = current_etags(state, path, request).await?;
     if current.is_none() {
         return Ok(error(
             StatusCode::NOT_FOUND,
@@ -215,6 +337,9 @@ async fn post(
         }
         store.create_container(&target).await?;
     } else {
+        if let Some(r) = check_rdf(&content_type, &body, &target.to_iri(&state.base_url)) {
+            return Ok(r);
+        }
         let (_, meta) = store.put_document(&target, &content_type, body).await?;
         set(r.headers_mut(), header::ETAG, &meta.etag);
     }
@@ -228,11 +353,11 @@ async fn delete(
     state: &AppState,
     path: &ResourcePath,
     request: &HeaderMap,
-) -> Result<Response, StoreError> {
+) -> Result<Response, Failure> {
     if path.is_root() {
         return Ok(method_not_allowed(state, path));
     }
-    let current = current_etag(state, path, request).await?;
+    let current = current_etags(state, path, request).await?;
     if let Some(r) = check_preconditions(&Method::DELETE, request, current.as_deref()) {
         return Ok(r);
     }
@@ -255,7 +380,8 @@ fn method_not_allowed(state: &AppState, path: &ResourcePath) -> Response {
     r
 }
 
-/// Headers every response about a resource carries: Link, Allow, Accept-Post.
+/// Headers every response about a resource carries: Link, Allow, Accept-Post,
+/// Accept-Put.
 fn add_resource_headers(h: &mut HeaderMap, state: &AppState, path: &ResourcePath) {
     for link in ldp_headers::links(&state.base_url, path) {
         if let Ok(v) = HeaderValue::from_str(&link) {
@@ -267,28 +393,51 @@ fn add_resource_headers(h: &mut HeaderMap, state: &AppState, path: &ResourcePath
         HeaderValue::from_static(ldp_headers::allow(path)),
     );
     if path.is_container() {
-        h.insert("accept-post", HeaderValue::from_static("*/*"));
+        h.insert(
+            "accept-post",
+            HeaderValue::from_static(ldp_headers::ACCEPT_POST),
+        );
     }
+    h.insert(
+        "accept-put",
+        HeaderValue::from_static(ldp_headers::ACCEPT_PUT),
+    );
     h.append(header::VARY, HeaderValue::from_static("Accept"));
 }
 
-/// Current entity tag of the target, or `None` if it does not exist.
+/// Entity tags of the target's current representations, or `None` if it
+/// does not exist. A precondition matches if it names any of them.
 ///
-/// A container's tag is derived from its whole representation, so it is only
-/// computed when the request carries a precondition that needs it; otherwise
-/// an existing container gets a placeholder tag.
-async fn current_etag(
+/// Converted and generated representations are only tagged when the request
+/// carries a precondition that needs them: a container's tags come from
+/// rendering it in every format.
+async fn current_etags(
     state: &AppState,
     path: &ResourcePath,
     request: &HeaderMap,
-) -> Result<Option<String>, StoreError> {
+) -> Result<Option<Vec<String>>, Failure> {
+    let wanted = has_preconditions(request);
     Ok(match state.store.get(path).await? {
         None => None,
-        Some(Entry::Document(meta)) => Some(meta.etag),
-        Some(Entry::Container(_)) if !has_preconditions(request) => Some(String::new()),
-        Some(Entry::Container(_)) => Some(content_etag(
-            container_turtle(state, path).await?.as_bytes(),
-        )),
+        Some(Entry::Document(meta)) => {
+            let mut tags = Vec::new();
+            if wanted && Format::from_media_type(&meta.content_type).is_some() {
+                tags.extend(Format::ALL.iter().map(|f| variant_etag(&meta.etag, *f)));
+            }
+            tags.push(meta.etag);
+            Some(tags)
+        }
+        Some(Entry::Container(_)) if !wanted => Some(Vec::new()),
+        Some(Entry::Container(_)) => {
+            let doc = container_document(state, path).await?;
+            let mut tags = Vec::new();
+            for format in Format::ALL {
+                if let Ok(bytes) = bolid_rdf::serialize(&doc, format) {
+                    tags.push(content_etag(&bytes));
+                }
+            }
+            Some(tags)
+        }
     })
 }
 
@@ -296,8 +445,8 @@ fn has_preconditions(request: &HeaderMap) -> bool {
     request.contains_key(header::IF_MATCH) || request.contains_key(header::IF_NONE_MATCH)
 }
 
-/// A container's representation, which is generated from its members.
-async fn container_turtle(state: &AppState, path: &ResourcePath) -> Result<String, StoreError> {
+/// A container's description, which is generated from its members.
+async fn container_document(state: &AppState, path: &ResourcePath) -> Result<Document, Failure> {
     let members: Vec<Member> = state
         .store
         .members(path)
@@ -305,15 +454,30 @@ async fn container_turtle(state: &AppState, path: &ResourcePath) -> Result<Strin
         .into_iter()
         .map(|path| Member { path })
         .collect();
-    Ok(container::to_turtle(&state.base_url, path, &members))
+    Ok(
+        Document::from_triples(container::triples(&state.base_url, path, &members))
+            .with_prefix("ldp", ldp::NS)
+            .with_prefix("pim", pim::NS),
+    )
+}
+
+async fn container_representation(
+    state: &AppState,
+    path: &ResourcePath,
+    format: Format,
+) -> Result<Bytes, Failure> {
+    let doc = container_document(state, path).await?;
+    let bytes =
+        bolid_rdf::serialize(&doc, format).map_err(|e| Failure::Rdf(path.to_string(), e))?;
+    Ok(Bytes::from(bytes))
 }
 
 fn check_preconditions(
     method: &Method,
     request: &HeaderMap,
-    current: Option<&str>,
+    current: Option<&[String]>,
 ) -> Option<Response> {
-    match conditional::evaluate(method, request, current) {
+    match conditional::evaluate_any(method, request, current) {
         Precondition::Proceed => None,
         Precondition::NotModified => Some(StatusCode::NOT_MODIFIED.into_response()),
         Precondition::Failed => Some(error(
@@ -353,13 +517,25 @@ fn missing_content_type() -> Response {
     error(StatusCode::BAD_REQUEST, "a Content-Type header is required")
 }
 
-fn store_error(e: &StoreError) -> Response {
-    match e {
-        StoreError::Conflict(msg) => error(StatusCode::CONFLICT, msg),
-        StoreError::NameTooLong(msg) => error(StatusCode::URI_TOO_LONG, msg),
-        other => {
-            tracing::error!(error = %other, "storage error");
-            error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
+/// Why a handler could not answer normally.
+#[derive(Debug, thiserror::Error)]
+enum Failure {
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    /// A stored document could not be converted to the negotiated format.
+    #[error("cannot convert {0}: {1}")]
+    Rdf(String, bolid_rdf::RdfError),
+}
+
+impl IntoResponse for Failure {
+    fn into_response(self) -> Response {
+        match self {
+            Failure::Store(StoreError::Conflict(msg)) => error(StatusCode::CONFLICT, &msg),
+            Failure::Store(StoreError::NameTooLong(msg)) => error(StatusCode::URI_TOO_LONG, &msg),
+            other => {
+                tracing::error!(error = %other, "request failed");
+                error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
+            }
         }
     }
 }

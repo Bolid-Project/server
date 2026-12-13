@@ -32,6 +32,13 @@ pub fn allow(path: &ResourcePath) -> &'static str {
     }
 }
 
+/// Media types accepted in PUT bodies, for the `Accept-Put` header. Any
+/// type is stored; RDF types are also checked for syntax.
+pub const ACCEPT_PUT: &str = "*/*";
+
+/// Media types accepted in POST bodies, for the `Accept-Post` header.
+pub const ACCEPT_POST: &str = "*/*";
+
 /// Parses `Link` request headers and reports whether one declares
 /// `rel="type"` with the given target IRI.
 pub fn link_declares_type(values: &[&str], target: &str) -> bool {
