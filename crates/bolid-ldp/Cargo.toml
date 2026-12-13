@@ -1,0 +1,18 @@
+[package]
+name = "bolid-ldp"
+description = "Solid/LDP resource semantics: paths, containers, Link headers, preconditions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+bolid-vocab.workspace = true
+http.workspace = true
+oxrdf.workspace = true
+oxttl.workspace = true
+percent-encoding.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

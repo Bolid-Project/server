@@ -1,58 +1,607 @@
+//! HTTP behaviour, tested in-process. Each test names the Solid Protocol
+//! requirement it covers where there is one.
+
+use axum::Router;
 use axum::body::Body;
-use axum::http::{Method, Request, StatusCode, header};
-use bolid_server::{Config, app};
+use axum::http::{HeaderMap, Method, Request, StatusCode, header};
+use axum::response::Response;
+use bolid_server::{Config, app, open_store};
 use http_body_util::BodyExt;
 use tower::ServiceExt;
 
-async fn send(request: Request<Body>) -> axum::response::Response {
-    app(&Config::default()).oneshot(request).await.unwrap()
+const BASE: &str = "http://localhost:3000/";
+
+struct Pod {
+    _dir: tempfile::TempDir,
+    app: Router,
 }
 
-#[tokio::test]
-async fn get_root_returns_turtle_storage_description() {
-    let response = send(Request::get("/").body(Body::empty()).unwrap()).await;
+impl Pod {
+    async fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.storage.root = dir.path().to_owned();
+        let store = open_store(&config).await.unwrap();
+        Self {
+            app: app(&config, store),
+            _dir: dir,
+        }
+    }
 
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        response.headers()[header::CONTENT_TYPE],
-        "text/turtle; charset=utf-8"
+    async fn send(&self, request: Request<Body>) -> Response {
+        self.app.clone().oneshot(request).await.unwrap()
+    }
+
+    async fn req(
+        &self,
+        method: Method,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &str,
+    ) -> Response {
+        let mut builder = Request::builder().method(method).uri(path);
+        for (k, v) in headers {
+            builder = builder.header(*k, *v);
+        }
+        self.send(builder.body(Body::from(body.to_owned())).unwrap())
+            .await
+    }
+
+    async fn put(&self, path: &str, content_type: &str, body: &str) -> Response {
+        self.req(Method::PUT, path, &[("content-type", content_type)], body)
+            .await
+    }
+
+    async fn get(&self, path: &str) -> Response {
+        self.req(Method::GET, path, &[], "").await
+    }
+}
+
+async fn text(response: Response) -> String {
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+fn header_values(headers: &HeaderMap, name: header::HeaderName) -> Vec<String> {
+    headers
+        .get_all(name)
+        .iter()
+        .map(|v| v.to_str().unwrap().to_owned())
+        .collect()
+}
+
+fn links(r: &Response) -> Vec<String> {
+    header_values(r.headers(), header::LINK)
+}
+
+// --- Reading --------------------------------------------------------------
+
+#[tokio::test]
+async fn root_is_a_storage_container() {
+    // server-storage: the root container is typed pim:Storage.
+    let pod = Pod::new().await;
+    let r = pod.get("/").await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert!(links(&r).iter().any(|l| l.contains("pim/space#Storage")));
+    assert!(
+        r.headers()[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("text/turtle")
     );
-    let body = response.into_body().collect().await.unwrap().to_bytes();
-    let body = std::str::from_utf8(&body).unwrap();
-    assert!(body.contains("<http://localhost:3000/> a ldp:BasicContainer"));
+    let body = text(r).await;
+    assert!(body.contains("pim:Storage"), "{body}");
 }
 
 #[tokio::test]
-async fn head_root_returns_200_without_body() {
-    let response = send(Request::head("/").body(Body::empty()).unwrap()).await;
+async fn get_and_head_return_allow_and_etag() {
+    // server-allow-methods / server-method-get / server-method-head
+    let pod = Pod::new().await;
+    pod.put("/doc.txt", "text/plain", "hello").await;
 
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = response.into_body().collect().await.unwrap().to_bytes();
-    assert!(body.is_empty());
+    let r = pod.get("/doc.txt").await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let allow = r.headers()[header::ALLOW].to_str().unwrap().to_owned();
+    assert!(allow.contains("GET") && allow.contains("HEAD"));
+    assert_eq!(r.headers()[header::CONTENT_TYPE], "text/plain");
+    assert!(r.headers().contains_key(header::ETAG));
+    assert!(r.headers().contains_key(header::LAST_MODIFIED));
+    assert_eq!(text(r).await, "hello");
+
+    let r = pod.req(Method::HEAD, "/doc.txt", &[], "").await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(r.headers()[header::CONTENT_LENGTH], "5");
+    assert!(text(r).await.is_empty());
 }
 
 #[tokio::test]
-async fn cors_preflight_mirrors_origin() {
-    let response = send(
-        Request::builder()
-            .method(Method::OPTIONS)
-            .uri("/")
-            .header(header::ORIGIN, "https://app.example")
-            .header(header::ACCESS_CONTROL_REQUEST_METHOD, "PUT")
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await;
+async fn missing_resource_is_404() {
+    let pod = Pod::new().await;
+    assert_eq!(pod.get("/nope").await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(pod.get("/nope/").await.status(), StatusCode::NOT_FOUND);
+}
 
-    assert!(response.status().is_success());
+#[tokio::test]
+async fn resources_link_to_their_acl() {
+    // server-link-acl (WAC): every resource advertises its ACL resource.
+    let pod = Pod::new().await;
+    pod.put("/a/doc.txt", "text/plain", "x").await;
+    assert!(links(&pod.get("/a/").await).contains(&format!("<{BASE}a/.acl>; rel=\"acl\"")));
+    assert!(
+        links(&pod.get("/a/doc.txt").await)
+            .contains(&format!("<{BASE}a/doc.txt.acl>; rel=\"acl\""))
+    );
+}
+
+#[tokio::test]
+async fn if_none_match_on_get_returns_304() {
+    let pod = Pod::new().await;
+    let etag = pod.put("/doc.txt", "text/plain", "x").await.headers()[header::ETAG].clone();
+    let r = pod
+        .req(
+            Method::GET,
+            "/doc.txt",
+            &[("if-none-match", etag.to_str().unwrap())],
+            "",
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::NOT_MODIFIED);
+}
+
+// --- Writing --------------------------------------------------------------
+
+#[tokio::test]
+async fn put_creates_then_replaces() {
+    // server-put-create / server-uri-assignment
+    let pod = Pod::new().await;
+    let r = pod
+        .put("/put-dahut", "text/turtle", "<> a <#Dahut> .")
+        .await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let r = pod
+        .put("/put-dahut", "text/turtle", "<> a <#Other> .")
+        .await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    assert_eq!(text(pod.get("/put-dahut").await).await, "<> a <#Other> .");
+}
+
+#[tokio::test]
+async fn put_creates_intermediate_containers() {
+    // server-put-patch-intermediate-containers
+    let pod = Pod::new().await;
     assert_eq!(
-        response.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN],
+        pod.put("/a/b/c.txt", "text/plain", "x").await.status(),
+        StatusCode::CREATED
+    );
+    let root = text(pod.get("/").await).await;
+    assert!(root.contains(&format!("<{BASE}a/>")), "{root}");
+    let a = text(pod.get("/a/").await).await;
+    assert!(a.contains(&format!("ldp:contains <{BASE}a/b/>")), "{a}");
+    let b = text(pod.get("/a/b/").await).await;
+    assert!(b.contains(&format!("<{BASE}a/b/c.txt>")), "{b}");
+}
+
+#[tokio::test]
+async fn writes_without_content_type_are_rejected() {
+    // server-content-type: requests with a body and no Content-Type → 400.
+    let pod = Pod::new().await;
+    pod.put("/c/x.ttl", "text/turtle", "").await;
+    assert_eq!(
+        pod.req(Method::PUT, "/c/y.ttl", &[], "<> a <#S> .")
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        pod.req(Method::POST, "/c/", &[], "<> a <#S> .")
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        pod.req(Method::PATCH, "/c/x.ttl", &[], "x").await.status(),
+        StatusCode::BAD_REQUEST
+    );
+}
+
+#[tokio::test]
+async fn if_none_match_star_prevents_overwrite() {
+    // server-conditional-requests
+    let pod = Pod::new().await;
+    pod.put("/r.ttl", "text/turtle", "original").await;
+    let h = [("content-type", "text/turtle"), ("if-none-match", "*")];
+    assert_eq!(
+        pod.req(Method::PUT, "/r.ttl", &h, "new").await.status(),
+        StatusCode::PRECONDITION_FAILED
+    );
+    assert_eq!(text(pod.get("/r.ttl").await).await, "original");
+    assert_eq!(
+        pod.req(Method::PUT, "/fresh.ttl", &h, "new").await.status(),
+        StatusCode::CREATED
+    );
+}
+
+#[tokio::test]
+async fn if_match_guards_updates() {
+    let pod = Pod::new().await;
+    let etag = pod.put("/r.txt", "text/plain", "1").await.headers()[header::ETAG]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let stale = [("content-type", "text/plain"), ("if-match", "\"stale\"")];
+    assert_eq!(
+        pod.req(Method::PUT, "/r.txt", &stale, "2").await.status(),
+        StatusCode::PRECONDITION_FAILED
+    );
+    let fresh = [("content-type", "text/plain"), ("if-match", etag.as_str())];
+    assert_eq!(
+        pod.req(Method::PUT, "/r.txt", &fresh, "2").await.status(),
+        StatusCode::NO_CONTENT
+    );
+}
+
+#[tokio::test]
+async fn slash_semantics_prevent_twins() {
+    // server-slash-semantics-exclude
+    let pod = Pod::new().await;
+    let container = [("content-type", "text/turtle")];
+    assert_eq!(
+        pod.req(Method::PUT, "/foo/", &container, "").await.status(),
+        StatusCode::CREATED
+    );
+    assert_eq!(pod.get("/foo").await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        pod.put("/foo", "text/plain", "x").await.status(),
+        StatusCode::CONFLICT
+    );
+
+    assert_eq!(
+        pod.put("/bar", "text/plain", "x").await.status(),
+        StatusCode::CREATED
+    );
+    assert_eq!(pod.get("/bar/").await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        pod.req(Method::PUT, "/bar/", &container, "").await.status(),
+        StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test]
+async fn documents_cannot_contain_resources() {
+    let pod = Pod::new().await;
+    pod.put("/dahut", "text/turtle", "<> a <#Dahut> .").await;
+    assert_eq!(
+        pod.put("/dahut/bar.txt", "text/plain", "x").await.status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        pod.put("/dahut/foo/bar.txt", "text/plain", "x")
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    let r = pod
+        .req(
+            Method::POST,
+            "/dahut/foo/",
+            &[("content-type", "text/turtle")],
+            "",
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn post_creates_members() {
+    // server-post-uri-assignment / server-slug-uri-assignment
+    let pod = Pod::new().await;
+    pod.req(Method::PUT, "/c/", &[("content-type", "text/turtle")], "")
+        .await;
+
+    let r = pod
+        .req(
+            Method::POST,
+            "/c/",
+            &[("content-type", "text/turtle"), ("slug", "foobar")],
+            "<> a <#S> .",
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    assert_eq!(r.headers()[header::LOCATION], format!("{BASE}c/foobar"));
+
+    // Same slug again gets a different name.
+    let r = pod
+        .req(
+            Method::POST,
+            "/c/",
+            &[("content-type", "text/turtle"), ("slug", "foobar")],
+            "x",
+        )
+        .await;
+    let location = r.headers()[header::LOCATION].to_str().unwrap().to_owned();
+    assert_ne!(location, format!("{BASE}c/foobar"));
+    assert!(location.starts_with(&format!("{BASE}c/foobar-")));
+
+    // Without a slug the server picks a name.
+    let r = pod
+        .req(Method::POST, "/c/", &[("content-type", "text/plain")], "x")
+        .await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn post_with_container_link_creates_container() {
+    let pod = Pod::new().await;
+    let h = [
+        ("content-type", "text/turtle"),
+        (
+            "link",
+            "<http://www.w3.org/ns/ldp#BasicContainer>; rel=\"type\"",
+        ),
+        ("slug", "sub"),
+    ];
+    let r = pod.req(Method::POST, "/", &h, "").await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    assert_eq!(r.headers()[header::LOCATION], format!("{BASE}sub/"));
+    assert_eq!(pod.get("/sub/").await.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn post_to_missing_or_document_target_fails() {
+    // server-post-target-not-found
+    let pod = Pod::new().await;
+    let h = [("content-type", "text/turtle")];
+    assert_eq!(
+        pod.req(Method::POST, "/missing/", &h, "x").await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        pod.req(Method::POST, "/missing.ttl", &h, "x")
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    pod.put("/doc.ttl", "text/turtle", "").await;
+    assert_eq!(
+        pod.req(Method::POST, "/doc.ttl", &h, "x").await.status(),
+        StatusCode::METHOD_NOT_ALLOWED
+    );
+}
+
+// --- Deleting -------------------------------------------------------------
+
+#[tokio::test]
+async fn delete_removes_containment() {
+    // server-delete-remove-containment
+    let pod = Pod::new().await;
+    pod.put("/c/x.txt", "text/plain", "x").await;
+    assert_eq!(
+        pod.req(Method::DELETE, "/c/x.txt", &[], "").await.status(),
+        StatusCode::NO_CONTENT
+    );
+    assert!(!text(pod.get("/c/").await).await.contains("x.txt"));
+    assert_eq!(pod.get("/c/x.txt").await.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn non_empty_container_cannot_be_deleted() {
+    // server-delete-protect-nonempty-container
+    let pod = Pod::new().await;
+    pod.put("/c/x.txt", "text/plain", "x").await;
+    assert_eq!(
+        pod.req(Method::DELETE, "/c/", &[], "").await.status(),
+        StatusCode::CONFLICT
+    );
+    pod.req(Method::DELETE, "/c/x.txt", &[], "").await;
+    assert_eq!(
+        pod.req(Method::DELETE, "/c/", &[], "").await.status(),
+        StatusCode::NO_CONTENT
+    );
+}
+
+#[tokio::test]
+async fn root_cannot_be_deleted() {
+    // server-delete-protect-root-container
+    let pod = Pod::new().await;
+    assert_eq!(
+        pod.req(Method::DELETE, "/", &[], "").await.status(),
+        StatusCode::METHOD_NOT_ALLOWED
+    );
+}
+
+// --- Other methods and errors -----------------------------------------------
+
+#[tokio::test]
+async fn options_describes_the_resource() {
+    let pod = Pod::new().await;
+    let r = pod.req(Method::OPTIONS, "/", &[], "").await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    assert!(
+        r.headers()[header::ALLOW]
+            .to_str()
+            .unwrap()
+            .contains("POST")
+    );
+    assert_eq!(r.headers()["accept-post"], "*/*");
+}
+
+#[tokio::test]
+async fn unsupported_method_is_405() {
+    // server-method-not-allowed
+    let pod = Pod::new().await;
+    let r = pod.req(Method::TRACE, "/", &[], "").await;
+    assert_eq!(r.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert!(r.headers().contains_key(header::ALLOW));
+}
+
+#[tokio::test]
+async fn traversal_is_rejected() {
+    let pod = Pod::new().await;
+    assert_eq!(
+        pod.get("/a/%2e%2e/b").await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(pod.get("/a//b").await.status(), StatusCode::BAD_REQUEST);
+}
+
+// --- CORS -----------------------------------------------------------------
+
+#[tokio::test]
+async fn cors_preflight_mirrors_origin_and_headers() {
+    // server-cors-preflight
+    let pod = Pod::new().await;
+    let r = pod
+        .req(
+            Method::OPTIONS,
+            "/",
+            &[
+                ("origin", "https://app.example"),
+                ("access-control-request-method", "PUT"),
+                ("access-control-request-headers", "X-CUSTOM, Content-Type"),
+            ],
+            "",
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let h = r.headers();
+    assert_eq!(
+        h[header::ACCESS_CONTROL_ALLOW_ORIGIN],
         "https://app.example"
     );
+    assert!(
+        h[header::ACCESS_CONTROL_ALLOW_METHODS]
+            .to_str()
+            .unwrap()
+            .contains("PUT")
+    );
+    assert_eq!(
+        h[header::ACCESS_CONTROL_ALLOW_HEADERS],
+        "X-CUSTOM, Content-Type"
+    );
+    assert_ne!(h[header::ACCESS_CONTROL_EXPOSE_HEADERS], "*");
 }
 
 #[tokio::test]
-async fn unknown_path_is_404() {
-    let response = send(Request::get("/nope").body(Body::empty()).unwrap()).await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+async fn cors_simple_request_exposes_headers_and_varies() {
+    // server-cors / server-cors-access-control-headers
+    let pod = Pod::new().await;
+    let r = pod
+        .req(Method::GET, "/", &[("origin", "https://app.example")], "")
+        .await;
+    let h = r.headers();
+    assert_eq!(
+        h[header::ACCESS_CONTROL_ALLOW_ORIGIN],
+        "https://app.example"
+    );
+    let expose = h[header::ACCESS_CONTROL_EXPOSE_HEADERS].to_str().unwrap();
+    assert!(expose.contains("Link") && expose.contains("ETag") && expose != "*");
+    assert!(
+        header_values(h, header::VARY)
+            .iter()
+            .any(|v| v.contains("Origin"))
+    );
+}
+
+#[tokio::test]
+async fn cors_preflight_still_describes_the_resource() {
+    let pod = Pod::new().await;
+    let r = pod
+        .req(
+            Method::OPTIONS,
+            "/",
+            &[
+                ("origin", "https://app.example"),
+                ("access-control-request-method", "POST"),
+            ],
+            "",
+        )
+        .await;
+    assert!(r.headers().contains_key(header::ALLOW));
+    assert_eq!(r.headers()["accept-post"], "*/*");
+    assert!(!links(&r).is_empty());
+}
+
+#[tokio::test]
+async fn error_responses_carry_resource_headers() {
+    let pod = Pod::new().await;
+    for r in [
+        pod.get("/missing.txt").await,
+        pod.req(Method::DELETE, "/missing.txt", &[], "").await,
+    ] {
+        assert!(r.headers().contains_key(header::ALLOW), "{:?}", r.status());
+        assert!(links(&r).iter().any(|l| l.contains("rel=\"acl\"")));
+    }
+}
+
+#[tokio::test]
+async fn head_reports_document_length_without_body() {
+    let pod = Pod::new().await;
+    pod.put("/big.txt", "text/plain", &"x".repeat(1000)).await;
+    let r = pod.req(Method::HEAD, "/big.txt", &[], "").await;
+    assert_eq!(r.headers()[header::CONTENT_LENGTH], "1000");
+    assert!(text(r).await.is_empty());
+}
+
+#[tokio::test]
+async fn concurrent_posts_with_same_slug_get_distinct_names() {
+    let pod = Pod::new().await;
+    pod.req(Method::PUT, "/c/", &[("content-type", "text/turtle")], "")
+        .await;
+    let posts = (0..8).map(|i| {
+        let app = pod.app.clone();
+        tokio::spawn(async move {
+            let req = Request::post("/c/")
+                .header("content-type", "text/plain")
+                .header("slug", "same")
+                .body(Body::from(format!("body {i}")))
+                .unwrap();
+            app.oneshot(req).await.unwrap().headers()[header::LOCATION]
+                .to_str()
+                .unwrap()
+                .to_owned()
+        })
+    });
+    let mut locations = Vec::new();
+    for p in posts {
+        locations.push(p.await.unwrap());
+    }
+    locations.sort();
+    locations.dedup();
+    assert_eq!(locations.len(), 8, "{locations:?}");
+}
+
+#[tokio::test]
+async fn overlong_names_are_414_and_write_nothing() {
+    let pod = Pod::new().await;
+    let path = format!("/{}", "a".repeat(300));
+    let r = pod.put(&path, "text/plain", "x").await;
+    assert_eq!(r.status(), StatusCode::URI_TOO_LONG);
+    assert_eq!(pod.get(&path).await.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn container_preconditions_use_the_representation_etag() {
+    // server-conditional-requests: the tag checked on a write to a container
+    // is the one GET returns.
+    let pod = Pod::new().await;
+    pod.put("/c/a.txt", "text/plain", "1").await;
+    let etag = pod.get("/c/").await.headers()[header::ETAG]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let stale = [("content-type", "text/plain"), ("if-match", "\"stale\"")];
+    assert_eq!(
+        pod.req(Method::POST, "/c/", &stale, "2").await.status(),
+        StatusCode::PRECONDITION_FAILED
+    );
+    let fresh = [("content-type", "text/plain"), ("if-match", etag.as_str())];
+    assert_eq!(
+        pod.req(Method::POST, "/c/", &fresh, "2").await.status(),
+        StatusCode::CREATED
+    );
+    let star = [("content-type", "text/plain"), ("if-none-match", "*")];
+    assert_eq!(
+        pod.req(Method::POST, "/c/", &star, "3").await.status(),
+        StatusCode::PRECONDITION_FAILED
+    );
 }

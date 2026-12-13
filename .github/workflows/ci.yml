@@ -88,7 +88,7 @@ jobs:
     name: Solid conformance
     needs: requirements
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -101,7 +101,7 @@ jobs:
       - name: Start Bolid
         run: |
           target/release/bolid --bind 127.0.0.1:3000 --base-url http://localhost:3000/ \
-            --log-format json > bolid.log 2>&1 &
+            --storage-root "$RUNNER_TEMP/pod" --log-format json > bolid.log 2>&1 &
       - name: Run the Conformance Test Harness
         run: conformance/run.sh
         env:

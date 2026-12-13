@@ -1,5 +1,5 @@
 use anyhow::Context;
-use bolid_server::{Config, app, config::Cli, init_tracing};
+use bolid_server::{Config, app, config::Cli, init_tracing, open_store};
 use clap::Parser;
 use tokio::net::TcpListener;
 
@@ -9,16 +9,22 @@ async fn main() -> anyhow::Result<()> {
     let config = Config::load(&cli)?;
     init_tracing(&config.log)?;
 
+    let store = open_store(&config).await?;
+    tracing::warn!(
+        "access control is not implemented yet: anyone who can reach this server can read and write every resource"
+    );
+
     let listener = TcpListener::bind(config.server.bind)
         .await
         .with_context(|| format!("cannot listen on {}", config.server.bind))?;
     tracing::info!(
         bind = %config.server.bind,
         base_url = %config.server.base_url,
+        storage = %config.storage.root.display(),
         "bolid listening"
     );
 
-    axum::serve(listener, app(&config))
+    axum::serve(listener, app(&config, store))
         .with_graceful_shutdown(shutdown_signal())
         .await?;
     tracing::info!("bolid stopped");

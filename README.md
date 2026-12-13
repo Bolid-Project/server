@@ -4,8 +4,10 @@ A [Solid](https://solidproject.org/) pod server written in Rust.
 
 The goal is to cover every specification on [solidproject.org/TR](https://solidproject.org/TR/),
 delivered in phases, with the official conformance tests running on every commit.
-This is **phase 0**: the workspace, an HTTP skeleton and the test rig. The server
-does not store data or authenticate anyone yet.
+This is **phase 1**: plain LDP over the filesystem. You can create, read, replace
+and delete resources and containers. There is **no authentication or access
+control yet**: anyone who can reach the server can read and write everything, so
+only run it on a trusted network.
 
 ## Layout
 
@@ -13,6 +15,8 @@ does not store data or authenticate anyone yet.
 | --- | --- |
 | `crates/bolid-server` | The `bolid` binary: axum app, configuration, logging |
 | `crates/bolid-vocab` | IRI constants for the RDF vocabularies the Solid specs use |
+| `crates/bolid-ldp` | Solid/LDP semantics: paths and slash rules, `Link` headers, preconditions, `Slug` |
+| `crates/bolid-storage` | Filesystem storage for resources and their metadata |
 | `crates/bolid-spec` | Extracts spec requirements from RDFa and checks harness results against them |
 | `spec/` | Spec list, extracted requirements, and our implementation status per requirement |
 | `conformance/` | Scripts and config to run the Solid Conformance Test Harness |
@@ -26,7 +30,7 @@ conformance scripts. Conformance runs still need a Docker daemon on the host.
 ## Running the server
 
 ```sh
-cargo run -p bolid-server -- --bind 127.0.0.1:3000 --base-url http://localhost:3000/
+cargo run -p bolid-server -- --bind 127.0.0.1:3000 --base-url http://localhost:3000/ --storage-root ./data
 ```
 
 Configuration comes from defaults, then an optional TOML file (`--config`, see
@@ -72,8 +76,8 @@ target/release/bolid-spec check --requirements spec/requirements/*.ttl --report 
 When tests start passing, CI lists them; add them to `conformance/expected-pass.txt`
 so they are protected from regressions.
 
-Until phase 1 lands, the harness stops while preparing the server (it needs ACL
-discovery on the test container), so it produces no report yet. That is expected.
+The access control tests (WAC) fail until phase 5. They retry before failing,
+so a full harness run takes around 20 minutes for now.
 
 ### Spec requirements
 

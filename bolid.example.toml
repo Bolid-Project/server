@@ -5,7 +5,14 @@
 # Address and port to listen on (--bind, BOLID_BIND).
 bind = "127.0.0.1:3000"
 # Public URL clients use to reach the server (--base-url, BOLID_BASE_URL).
+# Must be an origin (no path) for now.
 base_url = "http://localhost:3000/"
+# Largest request body accepted, in bytes.
+max_body_size = 104857600
+
+[storage]
+# Directory holding the pod's resources (--storage-root, BOLID_STORAGE_ROOT).
+root = "data"
 
 [log]
 # tracing env-filter syntax (--log, BOLID_LOG).

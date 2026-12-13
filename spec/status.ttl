@@ -11,3 +11,23 @@
 @prefix bolid: <https://github.com/Bolid-Project/server/ns#> .
 @prefix sopr: <https://solidproject.org/TR/protocol#> .
 @prefix wac: <https://solidproject.org/TR/wac#> .
+
+# Phase 1: plain LDP. Each of these has every harness test that references it
+# passing (CI run on 2026-12-13). Requirements whose tests still fail because
+# they need authentication, RDF parsing or PATCH stay planned.
+sopr:server-allow-methods bolid:status bolid:Implemented .
+sopr:server-cors-accept-acah bolid:status bolid:Implemented .
+sopr:server-cors-enumerate bolid:status bolid:Implemented .
+sopr:server-delete-protect-nonempty-container bolid:status bolid:Implemented .
+sopr:server-delete-remove-containment bolid:status bolid:Implemented .
+sopr:server-description-resource-max bolid:status bolid:Implemented .
+sopr:server-method-not-allowed bolid:status bolid:Implemented .
+sopr:server-post-target-not-found bolid:status bolid:Implemented .
+sopr:server-post-uri-assignment bolid:status bolid:Implemented .
+sopr:server-safe-methods bolid:status bolid:Implemented .
+sopr:server-uri-trailing-slash-distinct bolid:status bolid:Implemented .
+
+# The CTH manifest also cites sopr:server-conditional-requests,
+# sopr:server-content-type and sopr:server-slug-uri-assignment, which the
+# published Solid Protocol does not define. Their tests are guarded through
+# conformance/expected-pass.txt instead.

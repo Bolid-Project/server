@@ -33,7 +33,8 @@ fn bolid(args: &[&str]) -> Command {
         .env_remove("BOLID_BIND")
         .env_remove("BOLID_BASE_URL")
         .env_remove("BOLID_LOG")
-        .env_remove("BOLID_LOG_FORMAT");
+        .env_remove("BOLID_LOG_FORMAT")
+        .env_remove("BOLID_STORAGE_ROOT");
     cmd
 }
 
@@ -78,12 +79,15 @@ fn fails_with(output: &Output, message: &str) {
 #[test]
 fn serves_root_from_config_file_and_stops_on_sigterm() {
     let port = free_port();
-    // The file sets the bind address and base URL; the flag overrides the log filter.
+    let storage = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("serves_root/pod");
+    let _ = std::fs::remove_dir_all(&storage);
+    // The file sets the bind address, base URL and storage; the flag overrides the log filter.
     let config = scratch_file(
         "serves_root",
         "bolid.toml",
         &format!(
             "[server]\nbind = \"127.0.0.1:{port}\"\nbase_url = \"http://pod.test\"\n\n\
+             [storage]\nroot = {storage:?}\n\n\
              [log]\nfilter = \"warn\"\n"
         ),
     );
@@ -179,6 +183,16 @@ fn invalid_log_filter_is_an_error() {
 fn address_in_use_is_an_error() {
     let taken = TcpListener::bind("127.0.0.1:0").unwrap();
     let bind = taken.local_addr().unwrap().to_string();
-    let output = bolid(&["--bind", &bind, "--log", "off"]).output().unwrap();
+    let storage = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("address_in_use/pod");
+    let output = bolid(&[
+        "--bind",
+        &bind,
+        "--log",
+        "off",
+        "--storage-root",
+        storage.to_str().unwrap(),
+    ])
+    .output()
+    .unwrap();
     fails_with(&output, &format!("cannot listen on {bind}"));
 }
