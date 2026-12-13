@@ -9,9 +9,11 @@ use axum::response::{IntoResponse, Response};
 use bolid_ldp::conditional::{self, Precondition};
 use bolid_ldp::container::{self, Member};
 use bolid_ldp::{ResourcePath, accept, headers as ldp_headers, slug};
+use bolid_patch::{Patch, PatchError};
 use bolid_rdf::{Document, Format};
 use bolid_storage::{DeleteOutcome, DocumentMeta, Entry, StoreError, WriteOutcome};
 use bolid_vocab::{ldp, pim};
+use oxrdf::{Dataset, QuadRef};
 
 use crate::AppState;
 
@@ -45,7 +47,10 @@ pub async fn handle(
             delete(&state, &path, &headers).await
         }
         Method::OPTIONS => Ok(options(&state, &path)),
-        Method::PATCH if content_type(&headers).is_none() => Ok(missing_content_type()),
+        Method::PATCH => {
+            let _write = lock.write().await;
+            patch(&state, &path, &headers, body).await
+        }
         _ => Ok(method_not_allowed(&state, &path)),
     };
     let mut response = result.unwrap_or_else(|e| e.into_response());
@@ -349,6 +354,99 @@ async fn post(
     Ok(r)
 }
 
+/// PATCH with N3 Patch or SPARQL Update (Solid Protocol §5.3.1). A missing
+/// target is created as Turtle, with its intermediate containers.
+async fn patch(
+    state: &AppState,
+    path: &ResourcePath,
+    request: &HeaderMap,
+    body: Bytes,
+) -> Result<Response, Failure> {
+    let Some(content_type) = content_type(request) else {
+        return Ok(missing_content_type());
+    };
+    if path.is_container() {
+        // Containers have no stored description yet, only server-managed
+        // containment (server-protect-containment).
+        return Ok(error(
+            StatusCode::CONFLICT,
+            "containers cannot be patched: their containment triples are managed by the server",
+        ));
+    }
+    let iri = path.to_iri(&state.base_url);
+    let patch = match Patch::parse(&content_type, &body, &iri) {
+        Ok(patch) => patch,
+        Err(e) => return Ok(patch_error(&e)),
+    };
+
+    let current = current_etags(state, path, request).await?;
+    if let Some(r) = check_preconditions(&Method::PATCH, request, current.as_deref()) {
+        return Ok(r);
+    }
+    let (stored_type, format, mut document) = match state.store.get(path).await? {
+        None => (
+            Format::Turtle.media_type().to_owned(),
+            Format::Turtle,
+            Document::default(),
+        ),
+        Some(Entry::Container(_)) => unreachable!("container paths end with '/'"),
+        Some(Entry::Document(meta)) => {
+            let Some(format) = Format::from_media_type(&meta.content_type) else {
+                return Ok(error(
+                    StatusCode::CONFLICT,
+                    "only RDF documents can be patched",
+                ));
+            };
+            let Some(bytes) = state.store.read(path).await? else {
+                return Ok(error(StatusCode::NOT_FOUND, "not found"));
+            };
+            let document = bolid_rdf::parse(&bytes, format, &iri)
+                .map_err(|e| Failure::Rdf(path.to_string(), e))?;
+            (meta.content_type, format, document)
+        }
+    };
+
+    let mut dataset: Dataset = document.quads.iter().collect();
+    if let Err(e) = patch.apply(&mut dataset) {
+        return Ok(patch_error(&e));
+    }
+    document.quads = dataset.iter().map(QuadRef::into_owned).collect();
+    if !format.supports_datasets() && document.has_named_graphs() {
+        return Ok(error(
+            StatusCode::CONFLICT,
+            &format!("{format} documents cannot hold named graphs"),
+        ));
+    }
+    let bytes =
+        bolid_rdf::serialize(&document, format).map_err(|e| Failure::Rdf(path.to_string(), e))?;
+    let (outcome, meta) = state
+        .store
+        .put_document(path, &stored_type, Bytes::from(bytes))
+        .await?;
+    let mut r = match outcome {
+        WriteOutcome::Created => StatusCode::CREATED,
+        WriteOutcome::Replaced => StatusCode::NO_CONTENT,
+    }
+    .into_response();
+    let h = r.headers_mut();
+    set(h, header::ETAG, &meta.etag);
+    if outcome == WriteOutcome::Created {
+        set(h, header::LOCATION, &iri);
+    }
+    add_resource_headers(h, state, path);
+    Ok(r)
+}
+
+fn patch_error(e: &PatchError) -> Response {
+    let status = match e {
+        PatchError::UnsupportedMediaType(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        PatchError::Syntax(_) => StatusCode::BAD_REQUEST,
+        PatchError::Unprocessable(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        PatchError::Conflict(_) => StatusCode::CONFLICT,
+    };
+    error(status, &e.to_string())
+}
+
 async fn delete(
     state: &AppState,
     path: &ResourcePath,
@@ -381,7 +479,7 @@ fn method_not_allowed(state: &AppState, path: &ResourcePath) -> Response {
 }
 
 /// Headers every response about a resource carries: Link, Allow, Accept-Post,
-/// Accept-Put.
+/// Accept-Put, Accept-Patch.
 fn add_resource_headers(h: &mut HeaderMap, state: &AppState, path: &ResourcePath) {
     for link in ldp_headers::links(&state.base_url, path) {
         if let Ok(v) = HeaderValue::from_str(&link) {
@@ -402,6 +500,12 @@ fn add_resource_headers(h: &mut HeaderMap, state: &AppState, path: &ResourcePath
         "accept-put",
         HeaderValue::from_static(ldp_headers::ACCEPT_PUT),
     );
+    if !path.is_container() {
+        h.insert(
+            "accept-patch",
+            HeaderValue::from_static(bolid_patch::ACCEPT_PATCH),
+        );
+    }
     h.append(header::VARY, HeaderValue::from_static("Accept"));
 }
 

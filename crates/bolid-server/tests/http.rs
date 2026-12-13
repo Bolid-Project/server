@@ -844,3 +844,277 @@ async fn accept_put_is_advertised() {
         assert_eq!(r.headers()["accept-put"], "*/*", "{path}");
     }
 }
+
+// --- Phase 3: PATCH ---------------------------------------------------------
+
+const N3_PREFIXES: &str =
+    "@prefix solid: <http://www.w3.org/ns/solid/terms#>. @prefix ex: <http://example.org/>.\n";
+
+async fn patch_n3(pod: &Pod, path: &str, body: &str) -> Response {
+    pod.req(
+        Method::PATCH,
+        path,
+        &[("content-type", "text/n3")],
+        &format!("{N3_PREFIXES}{body}"),
+    )
+    .await
+}
+
+async fn sparql(pod: &Pod, path: &str, body: &str) -> Response {
+    pod.req(
+        Method::PATCH,
+        path,
+        &[("content-type", "application/sparql-update")],
+        body,
+    )
+    .await
+}
+
+async fn ntriples(pod: &Pod, path: &str) -> Vec<String> {
+    let body = text(get_as(pod, path, "application/n-triples").await).await;
+    let mut lines: Vec<String> = body.lines().map(str::to_owned).collect();
+    lines.sort();
+    lines
+}
+
+#[tokio::test]
+async fn n3_patch_creates_a_missing_document_and_its_containers() {
+    // server-patch-n3-accept, server-put-patch-intermediate-containers
+    let pod = Pod::new().await;
+    let r = patch_n3(
+        &pod,
+        "/a/b/doc",
+        "_:p a solid:InsertDeletePatch; solid:inserts { <> ex:title \"Hello\" }.",
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    assert_eq!(
+        r.headers()[header::LOCATION],
+        format!("{BASE}a/b/doc").as_str()
+    );
+    let r = pod.get("/a/b/doc").await;
+    assert_eq!(content_type_of(&r), "text/turtle");
+    assert_eq!(
+        ntriples(&pod, "/a/b/doc").await,
+        [format!(
+            "<{BASE}a/b/doc> <http://example.org/title> \"Hello\" ."
+        )]
+    );
+    let listing = text(get_as(&pod, "/a/", "application/n-triples").await).await;
+    assert!(listing.contains(&format!("<{BASE}a/b/>")), "{listing}");
+}
+
+#[tokio::test]
+async fn n3_patch_updates_through_where() {
+    // server-patch-n3-semantics
+    let pod = Pod::new().await;
+    pod.put(
+        "/doc",
+        "text/turtle",
+        "@prefix ex: <http://example.org/>. <#it> ex:count 1; ex:name \"x\".",
+    )
+    .await;
+    let r = patch_n3(
+        &pod,
+        "/doc",
+        "_:p a solid:InsertDeletePatch;
+           solid:where { ?it ex:count ?n };
+           solid:deletes { ?it ex:count ?n };
+           solid:inserts { ?it ex:count 2 }.",
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let triples = ntriples(&pod, "/doc").await;
+    assert!(triples.iter().any(|t| t.contains("\"2\"^^")), "{triples:?}");
+    assert!(
+        !triples.iter().any(|t| t.contains("\"1\"^^")),
+        "{triples:?}"
+    );
+    // The stored format and prefixes are kept.
+    let r = pod.get("/doc").await;
+    assert_eq!(content_type_of(&r), "text/turtle");
+    assert!(text(r).await.contains("ex:name"));
+}
+
+#[tokio::test]
+async fn n3_patch_conflicts_are_409() {
+    // server-patch-n3-semantics-no-mapping, ...-deletions-non-empty-all-triples
+    let pod = Pod::new().await;
+    pod.put("/doc", "text/turtle", "<#a> <#b> \"1\", \"2\".")
+        .await;
+    let r = patch_n3(
+        &pod,
+        "/doc",
+        "_:p solid:where { ?s ?p \"3\" }; solid:inserts { ?s ?p \"4\" }.",
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+    let r = patch_n3(
+        &pod,
+        "/doc",
+        "_:p solid:where { ?s ?p ?o }; solid:inserts { ?s ?p \"4\" }.",
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::CONFLICT, "two mappings");
+    let r = patch_n3(&pod, "/doc", "_:p solid:deletes { <#a> <#b> \"9\" }.").await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+    assert_eq!(ntriples(&pod, "/doc").await.len(), 2, "nothing changed");
+}
+
+#[tokio::test]
+async fn invalid_n3_patches_are_422_and_bad_syntax_400() {
+    // server-patch-n3-invalid
+    let pod = Pod::new().await;
+    for body in [
+        "ex:a ex:b ex:c.",
+        "_:p solid:inserts { _:b ex:b \"1\" }.",
+        "_:p solid:inserts { ?x ex:b \"1\" }.",
+        "_:p solid:inserts { ex:a ex:b \"1\" }. _:q solid:deletes { ex:a ex:b \"1\" }.",
+    ] {
+        assert_eq!(
+            patch_n3(&pod, "/doc", body).await.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{body}"
+        );
+    }
+    assert_eq!(
+        patch_n3(&pod, "/doc", "_:p solid:inserts {").await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(pod.get("/doc").await.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn sparql_update_patches_documents() {
+    // containment.feature uses SPARQL Update to create a grandchild.
+    let pod = Pod::new().await;
+    let r = sparql(
+        &pod,
+        "/x/y/doc.ttl",
+        "INSERT DATA { <#hello> <#linked> <#world> . }",
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let r = sparql(
+        &pod,
+        "/x/y/doc.ttl",
+        "DELETE { ?s <#linked> ?o } INSERT { ?s <#linked> <#moon> } WHERE { ?s <#linked> ?o }",
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    let doc = format!("{BASE}x/y/doc.ttl");
+    assert_eq!(
+        ntriples(&pod, "/x/y/doc.ttl").await,
+        [format!("<{doc}#hello> <{doc}#linked> <{doc}#moon> .")]
+    );
+    assert_eq!(
+        sparql(&pod, "/x/y/doc.ttl", "LOAD <http://example.org/>")
+            .await
+            .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        sparql(&pod, "/x/y/doc.ttl", "INSERT NOPE").await.status(),
+        StatusCode::BAD_REQUEST
+    );
+}
+
+#[tokio::test]
+async fn patch_cannot_turn_a_document_into_a_container() {
+    // containment.feature: PATCH conflicts when creating under a document
+    let pod = Pod::new().await;
+    pod.put(
+        "/dahut2",
+        "text/turtle",
+        "<> a <http://example.org/Dahut> .",
+    )
+    .await;
+    for path in ["/dahut2/bar.ttl", "/dahut2/foo/bar.ttl"] {
+        let r = sparql(&pod, path, "INSERT DATA { <#hello> <#linked> <#world> . }").await;
+        assert_eq!(r.status(), StatusCode::CONFLICT, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn patch_targets_must_be_rdf_documents() {
+    // server-protect-containment
+    let pod = Pod::new().await;
+    let r = sparql(&pod, "/", "INSERT DATA { <> <#a> <#b> }").await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+    pod.put("/note.txt", "text/plain", "hi").await;
+    let r = sparql(&pod, "/note.txt", "INSERT DATA { <> <#a> <#b> }").await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+    let r = pod
+        .req(
+            Method::PATCH,
+            "/doc",
+            &[("content-type", "text/turtle")],
+            "<> <#a> <#b> .",
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+}
+
+#[tokio::test]
+async fn patch_keeps_named_graphs_out_of_graph_formats() {
+    let pod = Pod::new().await;
+    pod.put("/doc", "text/turtle", "<#a> <#b> <#c> .").await;
+    let r = sparql(
+        &pod,
+        "/doc",
+        "INSERT DATA { GRAPH <#g> { <#a> <#b> <#d> } }",
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+    pod.put("/data.trig", "application/trig", "<#a> <#b> <#c> .")
+        .await;
+    let r = sparql(
+        &pod,
+        "/data.trig",
+        "INSERT DATA { GRAPH <#g> { <#a> <#b> <#d> } }",
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn patch_honours_preconditions() {
+    // server-conditional-requests
+    let pod = Pod::new().await;
+    pod.put("/doc", "text/turtle", "<#a> <#b> <#c> .").await;
+    let h = [
+        ("content-type", "application/sparql-update"),
+        ("if-match", "\"stale\""),
+    ];
+    let r = pod
+        .req(Method::PATCH, "/doc", &h, "INSERT DATA { <#a> <#b> <#d> }")
+        .await;
+    assert_eq!(r.status(), StatusCode::PRECONDITION_FAILED);
+    let h = [
+        ("content-type", "application/sparql-update"),
+        ("if-none-match", "*"),
+    ];
+    let r = pod
+        .req(Method::PATCH, "/doc", &h, "INSERT DATA { <#a> <#b> <#d> }")
+        .await;
+    assert_eq!(r.status(), StatusCode::PRECONDITION_FAILED);
+}
+
+#[tokio::test]
+async fn accept_patch_is_advertised_on_documents() {
+    // server-patch-n3-advertise, server-accept-headers
+    let pod = Pod::new().await;
+    pod.put("/doc", "text/turtle", "<#a> <#b> <#c> .").await;
+    let r = pod.req(Method::OPTIONS, "/doc", &[], "").await;
+    let accept_patch = r.headers()["accept-patch"].to_str().unwrap();
+    assert!(accept_patch.contains("text/n3"), "{accept_patch}");
+    assert!(accept_patch.contains("application/sparql-update"));
+    assert!(
+        r.headers()[header::ALLOW]
+            .to_str()
+            .unwrap()
+            .contains("PATCH")
+    );
+    let r = pod.req(Method::OPTIONS, "/", &[], "").await;
+    assert!(r.headers().get("accept-patch").is_none());
+}

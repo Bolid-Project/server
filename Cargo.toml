@@ -19,6 +19,8 @@ oxrdf = "0.3"
 oxrdfio = "0.2"
 oxttl = "0.2"
 oxiri = "0.3"
+spareval = "0.2"
+spargebra = "0.4"
 percent-encoding = "2.3"
 scraper = "0.29"
 serde = { version = "1", features = ["derive"] }
@@ -35,6 +37,7 @@ httpdate = "1"
 uuid = { version = "1.29", features = ["v4"] }
 
 bolid-ldp = { path = "crates/bolid-ldp" }
+bolid-patch = { path = "crates/bolid-patch" }
 bolid-rdf = { path = "crates/bolid-rdf" }
 bolid-storage = { path = "crates/bolid-storage" }
 bolid-vocab = { path = "crates/bolid-vocab" }

@@ -28,7 +28,7 @@ pub fn allow(path: &ResourcePath) -> &'static str {
     } else if path.is_container() {
         "GET, HEAD, OPTIONS, POST, PUT, DELETE"
     } else {
-        "GET, HEAD, OPTIONS, PUT, DELETE"
+        "GET, HEAD, OPTIONS, PATCH, PUT, DELETE"
     }
 }
 

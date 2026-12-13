@@ -4,10 +4,11 @@ A [Solid](https://solidproject.org/) pod server written in Rust.
 
 The goal is to cover every specification on [solidproject.org/TR](https://solidproject.org/TR/),
 delivered in phases, with the official conformance tests running on every commit.
-This is **phase 2**: LDP over the filesystem with RDF content negotiation. You
-can create, read, replace and delete resources and containers. RDF documents
-(Turtle, JSON-LD, N-Triples, N-Quads, TriG, N3, RDF/XML) are checked for syntax
-on write and can be read back in any of those formats through `Accept`. There is **no authentication or access
+This is **phase 3**: LDP over the filesystem with RDF content negotiation and
+PATCH. You can create, read, replace and delete resources and containers. RDF
+documents (Turtle, JSON-LD, N-Triples, N-Quads, TriG, N3, RDF/XML) are checked
+for syntax on write, can be read back in any of those formats through `Accept`,
+and can be patched with N3 Patch or SPARQL Update. There is **no authentication or access
 control yet**: anyone who can reach the server can read and write everything, so
 only run it on a trusted network.
 
@@ -18,6 +19,7 @@ only run it on a trusted network.
 | `crates/bolid-server` | The `bolid` binary: axum app, configuration, logging |
 | `crates/bolid-vocab` | IRI constants for the RDF vocabularies the Solid specs use |
 | `crates/bolid-ldp` | Solid/LDP semantics: paths and slash rules, `Link` headers, preconditions, `Accept` negotiation, `Slug` |
+| `crates/bolid-patch` | N3 Patch and SPARQL Update applied to an RDF dataset |
 | `crates/bolid-rdf` | Parsing and serialization of every RDF format the Solid specs use |
 | `crates/bolid-storage` | Filesystem storage for resources and their metadata |
 | `crates/bolid-spec` | Extracts spec requirements from RDFa and checks harness results against them |

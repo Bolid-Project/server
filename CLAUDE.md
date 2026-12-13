@@ -48,6 +48,7 @@ Phases 6 to 9 each land as a separate crate behind a Cargo feature.
 | `crates/bolid-vocab` | IRI constants (`NamedNodeRef`) for the RDF vocabularies the specs use, declared with the `vocab!` macro |
 | `crates/bolid-ldp` | Solid/LDP semantics independent of HTTP framework and storage: `ResourcePath` (slash semantics, auxiliary `.acl`/`.meta` paths), `Link`/`Allow` headers, conditional requests, `Accept` negotiation (`accept::choose`), `Slug` sanitising, container triples |
 | `crates/bolid-rdf` | `Format` (the seven RDF syntaxes, strict media-type mapping) and `parse`/`serialize` of a `Document` (quads + prefixes) via `oxrdfio`. JSON-LD remote contexts are never fetched |
+| `crates/bolid-patch` | `Patch::parse` (by media type: `text/n3`, `application/sparql-update`) and `Patch::apply` to an `oxrdf::Dataset`. `PatchError` maps to 415/400/422/409. N3 Patch `where` is evaluated as a SPARQL BGP with `spareval`; SPARQL LOAD/CLEAR/CREATE/DROP are refused (422) |
 | `crates/bolid-storage` | `FsStore`: containers are directories, documents are files; names are percent-encoded and metadata sits in `!meta` sidecars (`!` never appears in an encoded name); atomic writes |
 | `crates/bolid-spec` | CLI that extracts spec requirements from RDFa and checks harness EARL reports against them |
 | `spec/specs.txt` | The specs we track, one `<name> <IRI>` per line |
@@ -122,6 +123,10 @@ spec/update-requirements.sh target/debug/bolid-spec
   preconditions accept any representation's tag. RDF bodies that don't parse
   are rejected with 400; non-RDF media types (including `application/json`)
   are stored as opaque bytes.
+- **PATCH** works on RDF documents only (409 otherwise) and on no container
+  (409: containment is server-managed). A missing target is created as
+  Turtle; an existing one keeps its stored format, and a patch that would add
+  named graphs to a graph-only format is a 409.
 - **RDF**: use the oxigraph family (`oxrdf`, `oxrdfio` over `oxttl`/`oxjsonld`/`oxrdfxml`,
   `spargebra`, `spareval`). Refer to IRIs through `bolid-vocab` constants, not
   string literals; add terms there when a feature needs them.
@@ -149,4 +154,5 @@ spec/update-requirements.sh target/debug/bolid-spec
 - `run.sh` creates the `/test/` container with a plain PUT before the run
   (possible only while there is no authentication; revisit in phase 4).
 - WAC tests use `retry until` on the expected 403, so until phase 5 each one
-  retries and times out: a full run takes around 20 minutes.
+  retries 3 times (~3 s) and fails: about 800 such requests make a full
+  run take around 45 minutes.
