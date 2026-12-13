@@ -101,6 +101,15 @@ fn serves_root_from_config_file_and_stops_on_sigterm() {
         .status()
         .unwrap();
     assert!(status.success());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let output = child.wait_with_output().unwrap();
+            panic!("bolid did not stop within 10s of SIGTERM: {output:?}");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "{output:?}");
 
