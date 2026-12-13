@@ -1,0 +1,129 @@
+# CLAUDE.md
+
+Guidance for Claude (and other agents) working in this repository.
+
+## Goal
+
+Bolid is a [Solid](https://solidproject.org/) pod server in Rust. The target is
+**every specification listed on [solidproject.org/TR](https://solidproject.org/TR/)**
+plus the RDF formats and vocabularies those specs use. Specs are implemented in
+phases, but a spec that isn't implemented yet still has a place in the design,
+a status in `spec/status.ttl`, and its tests reported as failing rather than
+ignored.
+
+Three rules hold for every change:
+
+1. **Every normative requirement is tracked.** Requirements are extracted from
+   the specs' RDFa into `spec/requirements/`, and `spec/status.ttl` records
+   which ones we meet.
+2. **Every RDF format and vocabulary the specs use is supported** at the
+   parse/serialize level from phase 2, even before the feature that needs it.
+3. **The official test suites run in CI on every commit.** A phase is done only
+   when its suites pass. Never skip, disable or weaken a conformance check to
+   get green.
+
+The full phased plan lives at <https://claude.ai/artifact/1bMrAZrY5SD8gkGyJDwV77>.
+In short:
+
+| Phase | Scope |
+| --- | --- |
+| 0 | Workspace, HTTP skeleton, CI, conformance rig, `bolid-spec`, `bolid-vocab` |
+| 1 | Plain LDP over files: GET/HEAD/PUT/POST/DELETE, containers, `Link`, ETags, conditional requests, OPTIONS |
+| 2 | RDF parsing on write, content negotiation over Turtle, JSON-LD, N-Triples, N-Quads, TriG, N3, RDF/XML |
+| 3 | PATCH: N3 Patch, then SPARQL Update |
+| 4 | Solid-OIDC resource-server side (DPoP-bound tokens), WebID profile |
+| 5 | WAC authorization, Type Indexes |
+| 6 | Notifications Protocol and all channels, Solid-PREP |
+| 7 | ACP (second authorization engine), HTTPSig authentication |
+| 8 | Shape Trees, SAI |
+| 9 | Solid DID method, app-level fixtures (Chat, ERP) |
+
+Phases 6 to 9 each land as a separate crate behind a Cargo feature.
+
+## Layout
+
+| Path | What it is |
+| --- | --- |
+| `crates/bolid-server` | The `bolid` binary: axum app (`lib.rs`), config (`config.rs`), entry point (`main.rs`), HTTP tests in `tests/` |
+| `crates/bolid-vocab` | IRI constants (`NamedNodeRef`) for the RDF vocabularies the specs use, declared with the `vocab!` macro |
+| `crates/bolid-spec` | CLI that extracts spec requirements from RDFa and checks harness EARL reports against them |
+| `spec/specs.txt` | The specs we track, one `<name> <IRI>` per line |
+| `spec/requirements/` | Extracted requirement snapshots (generated, committed) |
+| `spec/status.ttl` | Our status per requirement: `bolid:Implemented` / `bolid:NotApplicable` (default is planned) |
+| `conformance/` | Scripts and config for the Solid Conformance Test Harness (CTH) |
+| `conformance/expected-pass.txt` | CTH test cases that pass and must keep passing |
+| `bolid.example.toml` | Example configuration file |
+
+Planned crates (from the plan, not yet created): `bolid-ldp`, `bolid-rdf`,
+`bolid-storage`, `bolid-auth`, `bolid-wac`. Keep spec logic in library crates
+and keep `bolid-server` a thin HTTP layer.
+
+## Commands
+
+Run these before every commit; CI runs the same ones with `RUSTFLAGS=-D warnings`.
+
+```sh
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+Run the server:
+
+```sh
+cargo run -p bolid-server -- --bind 127.0.0.1:3000 --base-url http://localhost:3000/
+```
+
+Config precedence: defaults, then the TOML file from `--config`, then flags or
+`BOLID_*` environment variables.
+
+Conformance (needs Docker, `curl`, `jq`):
+
+```sh
+cargo build --release -p bolid-server -p bolid-spec
+target/release/bolid &
+conformance/run.sh
+target/release/bolid-spec check --requirements spec/requirements/*.ttl --report reports/report.ttl
+```
+
+Refresh spec requirements (commit the diff, which means a spec changed):
+
+```sh
+cargo build -p bolid-spec
+spec/update-requirements.sh target/debug/bolid-spec
+```
+
+## Conventions
+
+- **Rust**: edition 2024, MSRV 1.85. `unsafe` is forbidden workspace-wide.
+  Clippy `all` is on and warnings fail CI.
+- **Dependencies** go in `[workspace.dependencies]` in the root `Cargo.toml`;
+  member crates use `foo.workspace = true`. Every crate sets `[lints] workspace = true`.
+- **Errors**: `thiserror` in library code, `anyhow` in binaries and tools.
+- **Logging**: `tracing`, never `println!` in the server.
+- **RDF**: use the oxigraph family (`oxrdf`, `oxttl`, `oxjsonld`, `oxrdfxml`,
+  `spargebra`, `spareval`). Refer to IRIs through `bolid-vocab` constants, not
+  string literals; add terms there when a feature needs them.
+- **Tests**: HTTP behaviour is tested in-process with
+  `tower::ServiceExt::oneshot` against `bolid_server::app` (see
+  `crates/bolid-server/tests/http.rs`). Write tests from the spec text, and name
+  the spec requirement they cover where there is one.
+- **CORS** stays open (mirrored origin). Solid apps run on other origins and
+  carry credentials in `Authorization`/`DPoP` headers, not cookies. Expose the
+  headers clients need (`Link`, `ETag`, `WAC-Allow`, ...).
+
+### When a feature lands
+
+1. Mark the requirements it satisfies `bolid:Implemented` in `spec/status.ttl`.
+   From then on any failing CTH test referencing them breaks the build.
+2. Add newly passing CTH test cases (CI lists them) to
+   `conformance/expected-pass.txt`.
+3. Update this file and `README.md` if the layout or commands changed.
+
+## Conformance harness gotchas
+
+- The CTH uses a Community Solid Server container as the IdP for the `alice`
+  and `bob` test users (`conformance/create-users.sh`).
+- The reports directory must be world-writable (`run.sh` handles it).
+- Until phase 1 adds ACL discovery (`Link: rel="acl"`), the harness stops at
+  "Cannot get ACL url" and produces no report. That is expected.
