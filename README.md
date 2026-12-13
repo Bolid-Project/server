@@ -41,8 +41,9 @@ cargo test --workspace
 ### Coverage
 
 CI measures line coverage with [`cargo-llvm-cov`](https://github.com/taiki-e/cargo-llvm-cov),
-uploads it to GitHub Code Quality and keeps the HTML report as the `coverage` artifact.
-Pull requests that bring line coverage under 80% are refused. To check locally:
+keeps the HTML, LCOV and Cobertura reports as the `coverage` artifact and shows a
+summary on the job page. The job fails under 80% line coverage, and pull requests
+need it to pass. To check locally:
 
 ```sh
 rustup component add llvm-tools-preview
