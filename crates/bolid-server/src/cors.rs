@@ -70,4 +70,22 @@ fn decorate(headers: &mut HeaderMap, origin: Option<&HeaderValue>) {
     }
     // The response depends on Origin even when none was sent.
     headers.append(header::VARY, HeaderValue::from_static("Origin"));
+    merge_vary(headers);
+}
+
+/// Folds every `Vary` line into one: some clients (the conformance harness
+/// among them) only read the first line of a repeated header.
+fn merge_vary(headers: &mut HeaderMap) {
+    let mut names: Vec<String> = Vec::new();
+    for value in headers.get_all(header::VARY) {
+        for name in value.to_str().unwrap_or_default().split(',') {
+            let name = name.trim();
+            if !name.is_empty() && !names.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+                names.push(name.to_owned());
+            }
+        }
+    }
+    if let Ok(v) = HeaderValue::from_str(&names.join(", ")) {
+        headers.insert(header::VARY, v);
+    }
 }

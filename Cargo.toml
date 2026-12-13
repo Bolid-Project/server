@@ -46,6 +46,7 @@ bolid-patch = { path = "crates/bolid-patch" }
 bolid-rdf = { path = "crates/bolid-rdf" }
 bolid-storage = { path = "crates/bolid-storage" }
 bolid-vocab = { path = "crates/bolid-vocab" }
+bolid-wac = { path = "crates/bolid-wac" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

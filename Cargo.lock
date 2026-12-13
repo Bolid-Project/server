@@ -263,6 +263,7 @@ dependencies = [
  "bolid-rdf",
  "bolid-storage",
  "bolid-vocab",
+ "bolid-wac",
  "clap",
  "http-body-util",
  "httpdate",
@@ -312,6 +313,18 @@ name = "bolid-vocab"
 version = "0.1.0"
 dependencies = [
  "oxrdf",
+]
+
+[[package]]
+name = "bolid-wac"
+version = "0.1.0"
+dependencies = [
+ "bolid-ldp",
+ "bolid-vocab",
+ "oxrdf",
+ "oxttl",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]
