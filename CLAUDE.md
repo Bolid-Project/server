@@ -46,7 +46,8 @@ Phases 6 to 9 each land as a separate crate behind a Cargo feature.
 | --- | --- |
 | `crates/bolid-server` | The `bolid` binary: axum app (`lib.rs`), LDP handlers (`ldp.rs`), CORS middleware (`cors.rs`), config (`config.rs`), entry point (`main.rs`), HTTP tests in `tests/` |
 | `crates/bolid-vocab` | IRI constants (`NamedNodeRef`) for the RDF vocabularies the specs use, declared with the `vocab!` macro |
-| `crates/bolid-ldp` | Solid/LDP semantics independent of HTTP framework and storage: `ResourcePath` (slash semantics, auxiliary `.acl`/`.meta` paths), `Link`/`Allow` headers, conditional requests, `Slug` sanitising, container Turtle |
+| `crates/bolid-ldp` | Solid/LDP semantics independent of HTTP framework and storage: `ResourcePath` (slash semantics, auxiliary `.acl`/`.meta` paths), `Link`/`Allow` headers, conditional requests, `Accept` negotiation (`accept::choose`), `Slug` sanitising, container triples |
+| `crates/bolid-rdf` | `Format` (the seven RDF syntaxes, strict media-type mapping) and `parse`/`serialize` of a `Document` (quads + prefixes) via `oxrdfio`. JSON-LD remote contexts are never fetched |
 | `crates/bolid-storage` | `FsStore`: containers are directories, documents are files; names are percent-encoded and metadata sits in `!meta` sidecars (`!` never appears in an encoded name); atomic writes |
 | `crates/bolid-spec` | CLI that extracts spec requirements from RDFa and checks harness EARL reports against them |
 | `spec/specs.txt` | The specs we track, one `<name> <IRI>` per line |
@@ -57,7 +58,7 @@ Phases 6 to 9 each land as a separate crate behind a Cargo feature.
 | `bolid.example.toml` | Example configuration file |
 | `shell.nix` | Pinned Nix dev shell: Rust toolchain plus curl, jq and the Docker CLI |
 
-Planned crates (from the plan, not yet created): `bolid-rdf`, `bolid-auth`,
+Planned crates (from the plan, not yet created): `bolid-auth`,
 `bolid-wac`. Keep spec logic in library crates
 and keep `bolid-server` a thin HTTP layer.
 
@@ -115,7 +116,13 @@ spec/update-requirements.sh target/debug/bolid-spec
   member crates use `foo.workspace = true`. Every crate sets `[lints] workspace = true`.
 - **Errors**: `thiserror` in library code, `anyhow` in binaries and tools.
 - **Logging**: `tracing`, never `println!` in the server.
-- **RDF**: use the oxigraph family (`oxrdf`, `oxttl`, `oxjsonld`, `oxrdfxml`,
+- **RDF documents** are stored as written. GET negotiates among all formats
+  (stored format wins ties) and converts on the fly; converted
+  representations get the stored ETag with a `-<format>` suffix, and write
+  preconditions accept any representation's tag. RDF bodies that don't parse
+  are rejected with 400; non-RDF media types (including `application/json`)
+  are stored as opaque bytes.
+- **RDF**: use the oxigraph family (`oxrdf`, `oxrdfio` over `oxttl`/`oxjsonld`/`oxrdfxml`,
   `spargebra`, `spareval`). Refer to IRIs through `bolid-vocab` constants, not
   string literals; add terms there when a feature needs them.
 - **Tests**: HTTP behaviour is tested in-process with

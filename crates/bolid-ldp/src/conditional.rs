@@ -19,10 +19,27 @@ pub enum Precondition {
 /// Evaluates preconditions against the target's current entity tag, or
 /// `None` if the target does not exist.
 pub fn evaluate(method: &Method, headers: &HeaderMap, current: Option<&str>) -> Precondition {
+    let current = current.map(|tag| [tag]);
+    evaluate_any(method, headers, current.as_ref().map(|t| &t[..]))
+}
+
+/// Like [`evaluate`], for a target with several current representations
+/// (one per negotiated format): a tag matches if it names any of them. An
+/// existing target may have no tags, in which case only `*` matches it.
+pub fn evaluate_any<T: AsRef<str>>(
+    method: &Method,
+    headers: &HeaderMap,
+    current: Option<&[T]>,
+) -> Precondition {
     if let Some(if_match) = header_str(headers, header::IF_MATCH) {
         let ok = match current {
             None => false,
-            Some(etag) => if_match.trim() == "*" || list_contains(&if_match, etag, true),
+            Some(tags) => {
+                if_match.trim() == "*"
+                    || tags
+                        .iter()
+                        .any(|t| list_contains(&if_match, t.as_ref(), true))
+            }
         };
         if !ok {
             return Precondition::Failed;
@@ -31,7 +48,12 @@ pub fn evaluate(method: &Method, headers: &HeaderMap, current: Option<&str>) -> 
     if let Some(if_none_match) = header_str(headers, header::IF_NONE_MATCH) {
         let matched = match current {
             None => false,
-            Some(etag) => if_none_match.trim() == "*" || list_contains(&if_none_match, etag, false),
+            Some(tags) => {
+                if_none_match.trim() == "*"
+                    || tags
+                        .iter()
+                        .any(|t| list_contains(&if_none_match, t.as_ref(), false))
+            }
         };
         if matched {
             return if *method == Method::GET || *method == Method::HEAD {
@@ -136,5 +158,30 @@ mod tests {
             Precondition::Proceed
         );
         assert_eq!(evaluate(&Method::DELETE, &h, None), Precondition::Failed);
+    }
+
+    #[test]
+    fn any_representation_tag_matches() {
+        let tags = ["\"a\"".to_owned(), "\"a-jsonld\"".to_owned()];
+        let h = headers(header::IF_MATCH, "\"a-jsonld\"");
+        assert_eq!(
+            evaluate_any(&Method::PUT, &h, Some(&tags[..])),
+            Precondition::Proceed
+        );
+        let h = headers(header::IF_MATCH, "\"b\"");
+        assert_eq!(
+            evaluate_any(&Method::PUT, &h, Some(&tags[..])),
+            Precondition::Failed
+        );
+        let none: [String; 0] = [];
+        let star = headers(header::IF_MATCH, "*");
+        assert_eq!(
+            evaluate_any(&Method::POST, &star, Some(&none[..])),
+            Precondition::Proceed
+        );
+        assert_eq!(
+            evaluate_any(&Method::POST, &h, Some(&none[..])),
+            Precondition::Failed
+        );
     }
 }
