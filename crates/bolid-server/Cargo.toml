@@ -11,14 +11,20 @@ name = "bolid"
 path = "src/main.rs"
 
 [features]
-default = ["notifications"]
+default = ["notifications", "acp", "httpsig"]
 # Solid Notifications Protocol (all 2023 channel types) and Solid-PREP.
 notifications = ["dep:bolid-notifications", "dep:futures-util", "dep:reqwest", "dep:serde_json"]
+# Access Control Policy as an alternative to WAC (`[access] system = "acp"`).
+acp = ["dep:bolid-acp"]
+# HttpSig authentication (HTTP Message Signatures with keyid URLs).
+httpsig = ["dep:bolid-httpsig"]
 
 [dependencies]
 anyhow.workspace = true
 axum.workspace = true
+bolid-acp = { workspace = true, optional = true }
 bolid-auth.workspace = true
+bolid-httpsig = { workspace = true, optional = true }
 bolid-ldp.workspace = true
 bolid-notifications = { workspace = true, optional = true }
 futures-util = { workspace = true, optional = true }
@@ -41,8 +47,11 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+bolid-acp.workspace = true
 bolid-auth = { workspace = true, features = ["testing"] }
+bolid-httpsig = { workspace = true, features = ["testing"] }
 bolid-ldp.workspace = true
+http.workspace = true
 serde_json.workspace = true
 http-body-util.workspace = true
 tempfile.workspace = true

@@ -32,6 +32,10 @@ pub struct Cli {
     #[arg(long, env = "BOLID_OWNER")]
     pub owner: Option<String>,
 
+    /// Authorization system: Web Access Control or Access Control Policy.
+    #[arg(long, env = "BOLID_ACCESS_SYSTEM", value_enum)]
+    pub access_system: Option<AccessSystem>,
+
     /// Log filter in `tracing` env-filter syntax, e.g. `info,bolid_server=debug`.
     #[arg(long, env = "BOLID_LOG")]
     pub log: Option<String>,
@@ -39,6 +43,18 @@ pub struct Cli {
     /// Log output format.
     #[arg(long, env = "BOLID_LOG_FORMAT", value_enum)]
     pub log_format: Option<LogFormat>,
+}
+
+/// Which authorization system protects the pod. A pod uses one: its
+/// `.acl` auxiliary resources are WAC ACLs or ACP Access Control Resources.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum AccessSystem {
+    /// Web Access Control.
+    #[default]
+    Wac,
+    /// Access Control Policy (needs the `acp` feature).
+    Acp,
 }
 
 /// How log lines are written.
@@ -86,13 +102,16 @@ impl Default for NotificationsConfig {
     }
 }
 
-/// Access control (Web Access Control).
+/// Access control (Web Access Control or Access Control Policy).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AccessConfig {
     /// WebID that gets Read, Write and Control on the whole pod when the
-    /// root ACL is created at startup. Ignored once a root ACL exists.
+    /// root ACL is created at startup. Ignored once a root ACL exists. With
+    /// ACP it is also the agent `acp:OwnerAgent` matches.
     pub owner: Option<String>,
+    /// The authorization system.
+    pub system: AccessSystem,
     /// Apply WAC's Web Origin Authorization: requests from a browser
     /// `Origin` other than the server's own only get the modes that ACLs
     /// grant to that origin (`acl:origin`) or to everyone.
@@ -167,6 +186,8 @@ pub enum ConfigError {
     BaseUrlScheme(String),
     #[error("base URL {0:?} must not have a path, query or fragment yet")]
     BaseUrlPath(String),
+    #[error("access control system {0:?} needs bolid built with the `{0}` feature")]
+    MissingFeature(&'static str),
 }
 
 impl Config {
@@ -187,6 +208,9 @@ impl Config {
         }
         if let Some(owner) = &cli.owner {
             config.access.owner = Some(owner.clone());
+        }
+        if let Some(system) = cli.access_system {
+            config.access.system = system;
         }
         if let Some(filter) = &cli.log {
             config.log.filter.clone_from(filter);
@@ -227,6 +251,9 @@ impl Config {
         let authority = after_scheme.strip_suffix('/').unwrap_or(after_scheme);
         if authority.is_empty() || authority.contains(['/', '?', '#']) {
             return Err(ConfigError::BaseUrlPath(url.clone()));
+        }
+        if self.access.system == AccessSystem::Acp && !cfg!(feature = "acp") {
+            return Err(ConfigError::MissingFeature("acp"));
         }
         Ok(())
     }
@@ -318,6 +345,19 @@ mod tests {
             Some("https://b.example/#me")
         );
         assert!(!config.access.strict_origin);
+    }
+
+    #[test]
+    fn access_system_comes_from_file_or_flag() {
+        assert_eq!(Config::default().access.system, AccessSystem::Wac);
+        let config = Config::from_toml("[access]\nsystem = \"acp\"\n").unwrap();
+        assert_eq!(config.access.system, AccessSystem::Acp);
+        let loaded = Config::load(&cli(&["--access-system", "acp"]));
+        if cfg!(feature = "acp") {
+            assert_eq!(loaded.unwrap().access.system, AccessSystem::Acp);
+        } else {
+            assert!(matches!(loaded, Err(ConfigError::MissingFeature("acp"))));
+        }
     }
 
     #[test]

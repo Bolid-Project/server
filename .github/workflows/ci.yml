@@ -27,7 +27,9 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets
       - name: Clippy without optional features
-        run: cargo clippy -p bolid-server --all-targets --no-default-features
+        run: |
+          cargo clippy -p bolid-server --all-targets --no-default-features
+          cargo clippy -p bolid-server --all-targets --no-default-features --features acp
       - run: cargo test --workspace
 
   coverage:

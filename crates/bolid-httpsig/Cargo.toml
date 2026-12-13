@@ -1,0 +1,30 @@
+[package]
+name = "bolid-httpsig"
+description = "HttpSig authentication for Solid: HTTP Message Signatures (RFC 9421) with keyid URLs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+base64.workspace = true
+bolid-auth.workspace = true
+bolid-rdf.workspace = true
+bolid-vocab.workspace = true
+http.workspace = true
+jsonwebtoken.workspace = true
+oxiri.workspace = true
+oxrdf.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[features]
+# A published test key and a request signer, for tests in dependent crates.
+testing = []
+
+[dev-dependencies]
+bolid-auth = { workspace = true, features = ["testing"] }
+tokio.workspace = true
+
+[lints]
+workspace = true

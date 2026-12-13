@@ -15,6 +15,9 @@ max_body_size = 104857600
 root = "data"
 
 [access]
+# Authorization system: "wac" (Web Access Control) or "acp" (Access Control
+# Policy, needs the `acp` feature) (--access-system, BOLID_ACCESS_SYSTEM).
+system = "wac"
 # WebID that gets Read, Write and Control on the whole pod. Used once, at
 # startup, to write the root ACL if the pod has none (--owner, BOLID_OWNER).
 # owner = "https://you.example/profile/card#me"

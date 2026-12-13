@@ -43,7 +43,9 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls", "j
 sha2 = "0.10"
 uuid = { version = "1.29", features = ["v4"] }
 
+bolid-acp = { path = "crates/bolid-acp" }
 bolid-auth = { path = "crates/bolid-auth" }
+bolid-httpsig = { path = "crates/bolid-httpsig" }
 bolid-ldp = { path = "crates/bolid-ldp" }
 bolid-notifications = { path = "crates/bolid-notifications" }
 bolid-patch = { path = "crates/bolid-patch" }

@@ -205,6 +205,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "bolid-acp"
+version = "0.1.0"
+dependencies = [
+ "bolid-ldp",
+ "bolid-vocab",
+ "bolid-wac",
+ "oxrdf",
+ "oxttl",
+ "tokio",
+]
+
+[[package]]
 name = "bolid-auth"
 version = "0.1.0"
 dependencies = [
@@ -220,6 +232,23 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "bolid-httpsig"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "bolid-auth",
+ "bolid-rdf",
+ "bolid-vocab",
+ "http",
+ "jsonwebtoken",
+ "oxiri 0.3.1",
+ "oxrdf",
+ "serde_json",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]
@@ -275,7 +304,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "bolid-acp",
  "bolid-auth",
+ "bolid-httpsig",
  "bolid-ldp",
  "bolid-notifications",
  "bolid-patch",
@@ -285,6 +316,7 @@ dependencies = [
  "bolid-wac",
  "clap",
  "futures-util",
+ "http",
  "http-body-util",
  "httpdate",
  "oxrdf",
