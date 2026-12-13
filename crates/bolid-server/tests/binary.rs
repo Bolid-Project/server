@@ -4,7 +4,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 const BOLID: &str = env!("CARGO_BIN_EXE_bolid");
@@ -46,6 +46,28 @@ fn get_root(port: u16) -> std::io::Result<String> {
     Ok(response)
 }
 
+/// Kills the server if the test fails while it is still running.
+struct Server(Option<Child>);
+
+impl Server {
+    fn child(&mut self) -> &mut Child {
+        self.0.as_mut().unwrap()
+    }
+
+    fn into_output(mut self) -> Output {
+        self.0.take().unwrap().wait_with_output().unwrap()
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.0 {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 fn fails_with(output: &Output, message: &str) {
     assert!(!output.status.success(), "expected failure, got {output:?}");
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -65,28 +87,27 @@ fn serves_root_from_config_file_and_stops_on_sigterm() {
              [log]\nfilter = \"warn\"\n"
         ),
     );
-    let mut child = bolid(&[
-        "--config",
-        config.to_str().unwrap(),
-        "--log",
-        "info",
-        "--log-format",
-        "json",
-    ])
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped())
-    .spawn()
-    .unwrap();
+    let mut server = Server(Some(
+        bolid(&[
+            "--config",
+            config.to_str().unwrap(),
+            "--log",
+            "info",
+            "--log-format",
+            "json",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap(),
+    ));
 
     let deadline = Instant::now() + Duration::from_secs(30);
     let response = loop {
         match get_root(port) {
             Ok(response) => break response,
             Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
-            Err(e) => {
-                let _ = child.kill();
-                panic!("bolid never answered on port {port}: {e}");
-            }
+            Err(e) => panic!("bolid never answered on port {port}: {e}"),
         }
     };
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
@@ -97,20 +118,19 @@ fn serves_root_from_config_file_and_stops_on_sigterm() {
     );
 
     let status = Command::new("kill")
-        .args(["-TERM", &child.id().to_string()])
+        .args(["-TERM", &server.child().id().to_string()])
         .status()
         .unwrap();
     assert!(status.success());
     let deadline = Instant::now() + Duration::from_secs(10);
-    while child.try_wait().unwrap().is_none() {
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let output = child.wait_with_output().unwrap();
-            panic!("bolid did not stop within 10s of SIGTERM: {output:?}");
-        }
+    while server.child().try_wait().unwrap().is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "bolid did not stop within 10s of SIGTERM"
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
-    let output = child.wait_with_output().unwrap();
+    let output = server.into_output();
     assert!(output.status.success(), "{output:?}");
 
     // JSON log lines, at the `info` level the flag asked for.
