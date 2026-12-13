@@ -12,8 +12,8 @@ use axum::response::Response;
 
 const ALLOW_METHODS: &str = "GET, HEAD, OPTIONS, POST, PUT, PATCH, DELETE";
 
-const EXPOSE_HEADERS: &str = "Accept-Patch, Accept-Post, Accept-Put, Allow, Content-Length, \
-     Content-Location, Content-Type, ETag, Last-Modified, Link, Location, Updates-Via, \
+const EXPOSE_HEADERS: &str = "Accept-Events, Accept-Patch, Accept-Post, Accept-Put, Allow, Content-Length, \
+     Content-Location, Content-Type, ETag, Events, Last-Modified, Link, Location, Updates-Via, \
      Vary, WAC-Allow, WWW-Authenticate";
 
 pub async fn layer(request: Request, next: Next) -> Response {

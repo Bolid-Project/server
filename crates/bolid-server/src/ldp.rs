@@ -17,12 +17,13 @@ use bolid_ldp::container::{self, Member};
 use bolid_ldp::{AuxiliaryKind, ResourcePath, accept, headers as ldp_headers, slug};
 use bolid_patch::{Patch, PatchError};
 use bolid_rdf::{Document, Format};
-use bolid_storage::{DeleteOutcome, DocumentMeta, Entry, StoreError, WriteOutcome};
+use bolid_storage::{DeleteOutcome, DocumentMeta, Entry, FsStore, StoreError, WriteOutcome};
 use bolid_vocab::{acl, ldp, pim};
 use bolid_wac::{Access, Modes, Requester, Wac};
 use oxrdf::{Dataset, QuadRef};
 
 use crate::AppState;
+use crate::changes::{self, Change};
 use crate::wac::{StoreAcls, default_graph, requester};
 
 pub async fn handle(
@@ -46,15 +47,25 @@ pub async fn handle(
     // cannot change between the check and the access.
     let result = match method {
         Method::GET | Method::HEAD => {
-            let _read = lock.read().await;
-            match caller.require(&state, &path, Modes::READ).await {
+            let read = lock.read().await;
+            let result = match caller.require(&state, &path, Modes::READ).await {
                 Ok(access) => get(&state, &method, &path, &headers).await.map(|mut r| {
                     // server-wac-allow
                     set(r.headers_mut(), WAC_ALLOW, &access.header_value());
                     r
                 }),
                 Err(e) => Err(e),
-            }
+            };
+            drop(read);
+            #[cfg(feature = "notifications")]
+            let result = match result {
+                Ok(r) => {
+                    let who = crate::notify::subscriber_of(&caller.who);
+                    Ok(crate::notify::prep(&state, &method, &path, who, &headers, r).await)
+                }
+                Err(e) => Err(e),
+            };
+            result
         }
         Method::PUT => {
             let _write = lock.write().await;
@@ -348,6 +359,7 @@ async fn put(
             ));
         }
         store.create_container(path).await?;
+        changes::publish(state, &Method::PUT, Change::Created, path, None);
         let mut r = StatusCode::CREATED.into_response();
         set(
             r.headers_mut(),
@@ -376,6 +388,13 @@ async fn put(
         }
     }
     let (outcome, meta) = store.put_document(path, &content_type, body).await?;
+    changes::publish(
+        state,
+        &Method::PUT,
+        (&outcome).into(),
+        path,
+        Some(&meta.etag),
+    );
     let status = match outcome {
         WriteOutcome::Created => StatusCode::CREATED,
         WriteOutcome::Replaced => StatusCode::NO_CONTENT,
@@ -432,11 +451,19 @@ async fn post(
             ));
         }
         store.create_container(&target).await?;
+        changes::publish(state, &Method::POST, Change::Created, &target, None);
     } else {
         if let Some(r) = check_rdf(&content_type, &body, &target.to_iri(&state.base_url)) {
             return Ok(r);
         }
         let (_, meta) = store.put_document(&target, &content_type, body).await?;
+        changes::publish(
+            state,
+            &Method::POST,
+            Change::Created,
+            &target,
+            Some(&meta.etag),
+        );
         set(r.headers_mut(), header::ETAG, &meta.etag);
     }
     let h = r.headers_mut();
@@ -540,6 +567,13 @@ async fn patch(
         .store
         .put_document(path, &stored_type, Bytes::from(bytes))
         .await?;
+    changes::publish(
+        state,
+        &Method::PATCH,
+        (&outcome).into(),
+        path,
+        Some(&meta.etag),
+    );
     let mut r = match outcome {
         WriteOutcome::Created => StatusCode::CREATED,
         WriteOutcome::Replaced => StatusCode::NO_CONTENT,
@@ -604,7 +638,10 @@ async fn delete(
         return Ok(r);
     }
     Ok(match state.store.delete(path).await? {
-        DeleteOutcome::Deleted => StatusCode::NO_CONTENT.into_response(),
+        DeleteOutcome::Deleted => {
+            changes::publish(state, &Method::DELETE, Change::Deleted, path, None);
+            StatusCode::NO_CONTENT.into_response()
+        }
         DeleteOutcome::NotFound => error(StatusCode::NOT_FOUND, "not found"),
         DeleteOutcome::NotEmpty => error(StatusCode::CONFLICT, "the container is not empty"),
     })
@@ -629,6 +666,12 @@ fn add_resource_headers(h: &mut HeaderMap, state: &AppState, path: &ResourcePath
         if let Ok(v) = HeaderValue::from_str(&link) {
             h.append(header::LINK, v);
         }
+    }
+    // resource-server-link-storage-description-resource
+    #[cfg(feature = "notifications")]
+    if let Ok(v) = HeaderValue::from_str(&crate::notify::storage_description_link(&state.base_url))
+    {
+        h.append(header::LINK, v);
     }
     if path.auxiliary_kind() == Some(AuxiliaryKind::Acl) {
         // server-link-condition: every ACL resource can be an effective one.
@@ -708,18 +751,47 @@ fn has_preconditions(request: &HeaderMap) -> bool {
 
 /// A container's description, which is generated from its members.
 async fn container_document(state: &AppState, path: &ResourcePath) -> Result<Document, Failure> {
-    let members: Vec<Member> = state
-        .store
+    generated_container_document(&state.store, &state.base_url, path).await
+}
+
+async fn generated_container_document(
+    store: &FsStore,
+    base_url: &str,
+    path: &ResourcePath,
+) -> Result<Document, Failure> {
+    let members: Vec<Member> = store
         .members(path)
         .await?
         .into_iter()
         .map(|path| Member { path })
         .collect();
     Ok(
-        Document::from_triples(container::triples(&state.base_url, path, &members))
+        Document::from_triples(container::triples(base_url, path, &members))
             .with_prefix("ldp", ldp::NS)
             .with_prefix("pim", pim::NS),
     )
+}
+
+/// The entity tag a plain GET of `path` would return, `None` if it does
+/// not exist (the `state` of notifications).
+#[cfg_attr(not(feature = "notifications"), allow(dead_code))]
+pub(crate) async fn default_etag(
+    store: &FsStore,
+    base_url: &str,
+    path: &ResourcePath,
+) -> Option<String> {
+    match store.get(path).await.ok()?? {
+        Entry::Document(meta) => Some(meta.etag),
+        Entry::Container(_) => {
+            let doc = generated_container_document(store, base_url, path)
+                .await
+                .ok()?;
+            let format = negotiate(None, None)?;
+            bolid_rdf::serialize(&doc, format)
+                .ok()
+                .map(|b| content_etag(&b))
+        }
+    }
 }
 
 async fn container_representation(

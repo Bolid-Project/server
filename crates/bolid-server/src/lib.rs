@@ -5,9 +5,12 @@
 //! with Web Access Control.
 
 mod auth;
+mod changes;
 pub mod config;
 mod cors;
 mod ldp;
+#[cfg(feature = "notifications")]
+mod notify;
 mod wac;
 
 use std::sync::Arc;
@@ -34,6 +37,11 @@ pub struct AppState {
     pub auth: Arc<Authenticator>,
     /// Web Access Control settings.
     pub wac: Arc<bolid_wac::Settings>,
+    /// The notification hub: channels and the event bus.
+    #[cfg(feature = "notifications")]
+    pub notifications: Arc<bolid_notifications::Notifications>,
+    #[cfg(feature = "notifications")]
+    pub notifications_config: config::NotificationsConfig,
 }
 
 /// Builds the HTTP application on top of an opened store, authenticating
@@ -46,16 +54,29 @@ pub fn app(config: &Config, store: Arc<FsStore>) -> Router {
 
 /// Like [`app`], with a given authenticator (tests use a fake provider).
 pub fn app_with_auth(config: &Config, store: Arc<FsStore>, auth: Arc<Authenticator>) -> Router {
+    let wac = Arc::new(bolid_wac::Settings {
+        strict_origin: config.access.strict_origin,
+    });
     let state = AppState {
         base_url: config.server.base_url.clone(),
+        #[cfg(feature = "notifications")]
+        notifications: notify::hub(
+            &config.server.base_url,
+            store.clone(),
+            wac.clone(),
+            &config.notifications,
+        ),
+        #[cfg(feature = "notifications")]
+        notifications_config: config.notifications.clone(),
         store,
         lock: Arc::default(),
         auth,
-        wac: Arc::new(bolid_wac::Settings {
-            strict_origin: config.access.strict_origin,
-        }),
+        wac,
     };
-    Router::new()
+    let router = Router::new();
+    #[cfg(feature = "notifications")]
+    let router = router.merge(notify::routes());
+    router
         .fallback(ldp::handle)
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),

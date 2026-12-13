@@ -10,11 +10,20 @@ repository.workspace = true
 name = "bolid"
 path = "src/main.rs"
 
+[features]
+default = ["notifications"]
+# Solid Notifications Protocol (all 2023 channel types) and Solid-PREP.
+notifications = ["dep:bolid-notifications", "dep:futures-util", "dep:reqwest", "dep:serde_json"]
+
 [dependencies]
 anyhow.workspace = true
 axum.workspace = true
 bolid-auth.workspace = true
 bolid-ldp.workspace = true
+bolid-notifications = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 bolid-patch.workspace = true
 bolid-rdf.workspace = true
 bolid-storage.workspace = true
@@ -37,6 +46,7 @@ bolid-ldp.workspace = true
 serde_json.workspace = true
 http-body-util.workspace = true
 tempfile.workspace = true
+tokio-tungstenite.workspace = true
 tower.workspace = true
 
 [lints]
