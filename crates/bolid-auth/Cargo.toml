@@ -1,0 +1,31 @@
+[package]
+name = "bolid-auth"
+description = "Solid-OIDC resource-server authentication: DPoP-bound access tokens and WebID issuer checks"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+base64.workspace = true
+bolid-rdf.workspace = true
+bolid-vocab.workspace = true
+jsonwebtoken.workspace = true
+oxrdf.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[features]
+# Fake identity provider and fetcher for tests in dependent crates.
+testing = []
+
+[dev-dependencies]
+tokio.workspace = true
+
+[lints]
+workspace = true
