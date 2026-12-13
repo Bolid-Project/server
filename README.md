@@ -38,6 +38,18 @@ Configuration comes from defaults, then an optional TOML file (`--config`, see
 cargo test --workspace
 ```
 
+### Coverage
+
+CI measures line coverage with [`cargo-llvm-cov`](https://github.com/taiki-e/cargo-llvm-cov),
+uploads it to GitHub Code Quality and keeps the HTML report as the `coverage` artifact.
+Pull requests that bring line coverage under 80% are refused. To check locally:
+
+```sh
+rustup component add llvm-tools-preview
+cargo install cargo-llvm-cov --locked
+cargo llvm-cov --workspace --html --open
+```
+
 ### Conformance
 
 CI runs the [Solid Conformance Test Harness](https://github.com/solid-contrib/conformance-test-harness)
