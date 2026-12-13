@@ -23,6 +23,10 @@ const ENCODE: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'~');
 
 const META: &str = "!meta";
+
+/// Most filesystems cap a path component at 255 bytes; leave room for the
+/// `!meta` sidecar suffix.
+const MAX_ENCODED_SEGMENT: usize = 255 - META.len();
 const TMP_PREFIX: &str = "!tmp-";
 
 /// Filesystem-backed store. See the crate docs for the layout.
@@ -54,6 +58,9 @@ impl FsStore {
 
     /// What exists at exactly this path (respecting slash semantics).
     pub async fn get(&self, path: &ResourcePath) -> Result<Option<Entry>> {
+        if !storable(path) {
+            return Ok(None);
+        }
         if path.is_container() {
             let dir = self.data_path(path);
             if !is_dir(&dir).await? {
@@ -112,6 +119,9 @@ impl FsStore {
     /// Reads a document's body.
     pub async fn read(&self, path: &ResourcePath) -> Result<Option<Bytes>> {
         debug_assert!(!path.is_container());
+        if !storable(path) {
+            return Ok(None);
+        }
         match tokio::fs::read(self.data_path(path)).await {
             Ok(bytes) => Ok(Some(Bytes::from(bytes))),
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
@@ -122,6 +132,9 @@ impl FsStore {
     /// Members of a container, sorted, excluding auxiliary resources.
     pub async fn members(&self, container: &ResourcePath) -> Result<Members> {
         let mut out = Vec::new();
+        if !storable(container) {
+            return Ok(out);
+        }
         let mut entries = match tokio::fs::read_dir(self.data_path(container)).await {
             Ok(entries) => entries,
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(out),
@@ -238,6 +251,9 @@ impl FsStore {
     /// empty apart from auxiliary resources. The root cannot be deleted.
     pub async fn delete(&self, path: &ResourcePath) -> Result<DeleteOutcome> {
         let _guard = self.write_lock.lock().await;
+        if !storable(path) {
+            return Ok(DeleteOutcome::NotFound);
+        }
         if path.is_container() {
             let dir = self.data_path(path);
             if !is_dir(&dir).await? {
@@ -273,8 +289,15 @@ impl FsStore {
         Ok(DeleteOutcome::Deleted)
     }
 
-    /// Fails if an ancestor is a document or the other slash variant exists.
+    /// Fails if a name is too long to store, an ancestor is a document, or
+    /// the other slash variant exists.
     async fn check_can_create(&self, path: &ResourcePath) -> Result<()> {
+        if let Some(segment) = path.segments().iter().find(|s| !segment_fits(s)) {
+            return Err(StoreError::NameTooLong(format!(
+                "{}… is longer than {MAX_ENCODED_SEGMENT} bytes once encoded",
+                segment.chars().take(32).collect::<String>()
+            )));
+        }
         for ancestor in path.ancestors() {
             if let Some(as_doc) = ancestor.with_other_kind() {
                 if is_file(&self.data_path(&as_doc)).await? {
@@ -406,6 +429,17 @@ async fn is_dir(p: &Path) -> std::io::Result<bool> {
         }
         Err(e) => Err(e),
     }
+}
+
+/// Whether every name in the path fits in a file name with room for its
+/// sidecar suffix. A path that does not can never have been created, so it is
+/// reported as absent instead of surfacing the file system's error.
+fn storable(path: &ResourcePath) -> bool {
+    path.segments().iter().all(|s| segment_fits(s))
+}
+
+fn segment_fits(segment: &str) -> bool {
+    encode(segment).len() <= MAX_ENCODED_SEGMENT
 }
 
 async fn is_file(p: &Path) -> std::io::Result<bool> {
@@ -565,6 +599,22 @@ mod tests {
         };
         assert_ne!(after.etag, read.etag);
         assert_eq!(after.size, 6);
+    }
+
+    #[tokio::test]
+    async fn overlong_names_are_rejected_before_writing() {
+        let (_d, s) = store().await;
+        let long = format!("/{}", "a".repeat(MAX_ENCODED_SEGMENT + 1));
+        let err = s
+            .put_document(&p(&long), "text/plain", Bytes::new())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, StoreError::NameTooLong(_)));
+        assert!(s.members(&p("/")).await.unwrap().is_empty());
+        let fits = format!("/{}", "a".repeat(MAX_ENCODED_SEGMENT));
+        s.put_document(&p(&fits), "text/plain", Bytes::new())
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

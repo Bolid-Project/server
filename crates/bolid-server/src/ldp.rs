@@ -123,7 +123,7 @@ async fn put(
         return Ok(missing_content_type());
     };
     let store = &state.store;
-    let current = current_etag(state, path).await?;
+    let current = current_etag(state, path, request).await?;
     if let Some(r) = check_preconditions(&Method::PUT, request, current.as_deref()) {
         return Ok(r);
     }
@@ -180,7 +180,7 @@ async fn post(
     body: Bytes,
 ) -> Result<Response, StoreError> {
     let store = &state.store;
-    let current = current_etag(state, path).await?;
+    let current = current_etag(state, path, request).await?;
     if current.is_none() {
         return Ok(error(
             StatusCode::NOT_FOUND,
@@ -232,7 +232,7 @@ async fn delete(
     if path.is_root() {
         return Ok(method_not_allowed(state, path));
     }
-    let current = current_etag(state, path).await?;
+    let current = current_etag(state, path, request).await?;
     if let Some(r) = check_preconditions(&Method::DELETE, request, current.as_deref()) {
         return Ok(r);
     }
@@ -273,14 +273,27 @@ fn add_resource_headers(h: &mut HeaderMap, state: &AppState, path: &ResourcePath
 }
 
 /// Current entity tag of the target, or `None` if it does not exist.
-async fn current_etag(state: &AppState, path: &ResourcePath) -> Result<Option<String>, StoreError> {
+///
+/// A container's tag is derived from its whole representation, so it is only
+/// computed when the request carries a precondition that needs it; otherwise
+/// an existing container gets a placeholder tag.
+async fn current_etag(
+    state: &AppState,
+    path: &ResourcePath,
+    request: &HeaderMap,
+) -> Result<Option<String>, StoreError> {
     Ok(match state.store.get(path).await? {
         None => None,
         Some(Entry::Document(meta)) => Some(meta.etag),
+        Some(Entry::Container(_)) if !has_preconditions(request) => Some(String::new()),
         Some(Entry::Container(_)) => Some(content_etag(
             container_turtle(state, path).await?.as_bytes(),
         )),
     })
+}
+
+fn has_preconditions(request: &HeaderMap) -> bool {
+    request.contains_key(header::IF_MATCH) || request.contains_key(header::IF_NONE_MATCH)
 }
 
 /// A container's representation, which is generated from its members.
@@ -343,6 +356,7 @@ fn missing_content_type() -> Response {
 fn store_error(e: &StoreError) -> Response {
     match e {
         StoreError::Conflict(msg) => error(StatusCode::CONFLICT, msg),
+        StoreError::NameTooLong(msg) => error(StatusCode::URI_TOO_LONG, msg),
         other => {
             tracing::error!(error = %other, "storage error");
             error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")

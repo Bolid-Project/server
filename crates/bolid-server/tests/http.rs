@@ -569,3 +569,39 @@ async fn concurrent_posts_with_same_slug_get_distinct_names() {
     locations.dedup();
     assert_eq!(locations.len(), 8, "{locations:?}");
 }
+
+#[tokio::test]
+async fn overlong_names_are_414_and_write_nothing() {
+    let pod = Pod::new().await;
+    let path = format!("/{}", "a".repeat(300));
+    let r = pod.put(&path, "text/plain", "x").await;
+    assert_eq!(r.status(), StatusCode::URI_TOO_LONG);
+    assert_eq!(pod.get(&path).await.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn container_preconditions_use_the_representation_etag() {
+    // server-conditional-requests: the tag checked on a write to a container
+    // is the one GET returns.
+    let pod = Pod::new().await;
+    pod.put("/c/a.txt", "text/plain", "1").await;
+    let etag = pod.get("/c/").await.headers()[header::ETAG]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let stale = [("content-type", "text/plain"), ("if-match", "\"stale\"")];
+    assert_eq!(
+        pod.req(Method::POST, "/c/", &stale, "2").await.status(),
+        StatusCode::PRECONDITION_FAILED
+    );
+    let fresh = [("content-type", "text/plain"), ("if-match", etag.as_str())];
+    assert_eq!(
+        pod.req(Method::POST, "/c/", &fresh, "2").await.status(),
+        StatusCode::CREATED
+    );
+    let star = [("content-type", "text/plain"), ("if-none-match", "*")];
+    assert_eq!(
+        pod.req(Method::POST, "/c/", &star, "3").await.status(),
+        StatusCode::PRECONDITION_FAILED
+    );
+}

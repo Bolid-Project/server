@@ -79,6 +79,9 @@ pub enum StoreError {
     /// requested, or an ancestor of the target is a document.
     #[error("conflict: {0}")]
     Conflict(String),
+    /// A path segment is too long to store once encoded.
+    #[error("name too long: {0}")]
+    NameTooLong(String),
     #[error("corrupt metadata for {path}: {source}")]
     CorruptMeta {
         path: String,
