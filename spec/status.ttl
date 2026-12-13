@@ -53,3 +53,30 @@ sopr:server-uri-trailing-slash-distinct bolid:status bolid:Implemented .
 # sopr:server-content-type and sopr:server-slug-uri-assignment, which the
 # published Solid Protocol does not define. Their tests are guarded through
 # conformance/expected-pass.txt instead.
+
+# Phase 5: Web Access Control. Every WAC harness test passes (local run
+# 2026-12-13); condition and root-ACL rules are covered by the tests in
+# crates/bolid-wac and crates/bolid-server/tests/http.rs.
+wac:server-link-acl bolid:status bolid:Implemented .
+wac:server-resource-acl-max bolid:status bolid:Implemented .
+wac:server-link-condition bolid:status bolid:Implemented .
+wac:server-get-acl-turtle bolid:status bolid:Implemented .
+wac:server-acl-without-representation bolid:status bolid:Implemented .
+wac:server-get-acl-without-representation bolid:status bolid:Implemented .
+wac:server-root-container-acl bolid:status bolid:Implemented .
+wac:server-root-container-acl-authorization-control bolid:status bolid:Implemented .
+wac:server-read-operation bolid:status bolid:Implemented .
+wac:server-create-operation bolid:status bolid:Implemented .
+wac:server-update-operation bolid:status bolid:Implemented .
+wac:server-delete-operation bolid:status bolid:Implemented .
+wac:server-control-operation bolid:status bolid:Implemented .
+wac:server-condition-evaluation bolid:status bolid:Implemented .
+wac:server-condition-evaluation-conjunctive bolid:status bolid:Implemented .
+wac:server-cors-acao-acah bolid:status bolid:Implemented .
+wac:server-wac-allow bolid:status bolid:Implemented .
+wac:server-cors-aceh-wac-allow bolid:status bolid:Implemented .
+wac:client-link-acl bolid:status bolid:NotApplicable .
+wac:client-acl-uri bolid:status bolid:NotApplicable .
+wac:client-link-condition bolid:status bolid:NotApplicable .
+wac:client-wac-allow bolid:status bolid:NotApplicable .
+wac:client-wac-allow-parsing bolid:status bolid:NotApplicable .
