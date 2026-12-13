@@ -1,0 +1,15 @@
+[package]
+name = "bolid-rdf"
+description = "Parsing and serialization of every RDF format the Solid specifications use"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+oxrdf.workspace = true
+oxrdfio.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

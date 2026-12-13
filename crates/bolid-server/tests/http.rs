@@ -5,6 +5,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use axum::response::Response;
+use bolid_rdf::Format;
 use bolid_server::{Config, app, open_store};
 use http_body_util::BodyExt;
 use tower::ServiceExt;
@@ -208,15 +209,19 @@ async fn writes_without_content_type_are_rejected() {
 async fn if_none_match_star_prevents_overwrite() {
     // server-conditional-requests
     let pod = Pod::new().await;
-    pod.put("/r.ttl", "text/turtle", "original").await;
+    pod.put("/r.ttl", "text/turtle", "<#a> <#b> <#c> .").await;
     let h = [("content-type", "text/turtle"), ("if-none-match", "*")];
     assert_eq!(
-        pod.req(Method::PUT, "/r.ttl", &h, "new").await.status(),
+        pod.req(Method::PUT, "/r.ttl", &h, "<#d> <#e> <#f> .")
+            .await
+            .status(),
         StatusCode::PRECONDITION_FAILED
     );
-    assert_eq!(text(pod.get("/r.ttl").await).await, "original");
+    assert_eq!(text(pod.get("/r.ttl").await).await, "<#a> <#b> <#c> .");
     assert_eq!(
-        pod.req(Method::PUT, "/fresh.ttl", &h, "new").await.status(),
+        pod.req(Method::PUT, "/fresh.ttl", &h, "<#d> <#e> <#f> .")
+            .await
+            .status(),
         StatusCode::CREATED
     );
 }
@@ -315,7 +320,7 @@ async fn post_creates_members() {
             Method::POST,
             "/c/",
             &[("content-type", "text/turtle"), ("slug", "foobar")],
-            "x",
+            "<> a <#T> .",
         )
         .await;
     let location = r.headers()[header::LOCATION].to_str().unwrap().to_owned();
@@ -604,4 +609,238 @@ async fn container_preconditions_use_the_representation_etag() {
         pod.req(Method::POST, "/c/", &star, "3").await.status(),
         StatusCode::PRECONDITION_FAILED
     );
+}
+
+// --- Phase 2: RDF formats and content negotiation ---------------------------
+
+const TTL: &str =
+    "@prefix schema: <http://schema.org/> .\n<#it> a schema:Thing ; schema:name \"Bolid\" .";
+
+fn quads(body: &str, format: Format, iri: &str) -> Vec<String> {
+    let mut q: Vec<String> = bolid_rdf::parse(body.as_bytes(), format, iri)
+        .unwrap_or_else(|e| panic!("{e}\n{body}"))
+        .quads
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    q.sort();
+    q
+}
+
+async fn get_as(pod: &Pod, path: &str, accept: &str) -> Response {
+    pod.req(Method::GET, path, &[("accept", accept)], "").await
+}
+
+fn content_type_of(r: &Response) -> String {
+    r.headers()[header::CONTENT_TYPE]
+        .to_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[tokio::test]
+async fn turtle_is_served_in_every_rdf_format() {
+    // server-representation-turtle-jsonld, and the other formats besides.
+    let pod = Pod::new().await;
+    pod.put("/doc", "text/turtle", TTL).await;
+    let iri = format!("{BASE}doc");
+    let expected = quads(TTL, Format::Turtle, &iri);
+    for format in Format::ALL {
+        let r = get_as(&pod, "/doc", format.media_type()).await;
+        assert_eq!(r.status(), StatusCode::OK, "{format}");
+        assert!(content_type_of(&r).starts_with(format.media_type()));
+        assert!(header_values(r.headers(), header::VARY).contains(&"Accept".to_owned()));
+        assert_eq!(quads(&text(r).await, format, &iri), expected, "{format}");
+    }
+}
+
+#[tokio::test]
+async fn json_ld_is_served_as_turtle_and_as_written() {
+    // server-representation-turtle-jsonld (content-negotiation-jsonld)
+    let json = r#"{
+      "@context": {"name": "http://store.example.com/name", "Store": "http://store.example.com/Store"},
+      "@id": "http://store.example.com/", "@type": "Store", "name": "Links Bike Shop"
+    }"#;
+    let pod = Pod::new().await;
+    assert_eq!(
+        pod.put("/shop.json", "application/ld+json", json)
+            .await
+            .status(),
+        StatusCode::CREATED
+    );
+    let iri = format!("{BASE}shop.json");
+    let expected = quads(json, Format::JsonLd, &iri);
+
+    let r = pod.get("/shop.json").await;
+    assert_eq!(content_type_of(&r), "application/ld+json");
+    assert_eq!(text(r).await, json, "stored bytes are served unchanged");
+
+    let r = get_as(&pod, "/shop.json", "text/turtle").await;
+    assert_eq!(content_type_of(&r), "text/turtle");
+    assert_eq!(quads(&text(r).await, Format::Turtle, &iri), expected);
+}
+
+#[tokio::test]
+async fn named_graphs_are_kept() {
+    // content-negotiation-named-graphs
+    let json = r#"{
+      "@context": {"ex": "http://example.org/ns/"},
+      "@id": "ex:test", "@type": "ex:Graph",
+      "@graph": {"@id": "ex:naughty", "@type": "ex:Trial"}
+    }"#;
+    let pod = Pod::new().await;
+    pod.put("/g.json", "application/ld+json", json).await;
+    let iri = format!("{BASE}g.json");
+    let expected = quads(json, Format::JsonLd, &iri);
+    let r = get_as(&pod, "/g.json", "application/trig").await;
+    assert_eq!(quads(&text(r).await, Format::TriG, &iri), expected);
+}
+
+#[tokio::test]
+async fn unacceptable_rdf_is_406_but_other_documents_ignore_accept() {
+    let pod = Pod::new().await;
+    pod.put("/doc", "text/turtle", TTL).await;
+    let r = get_as(&pod, "/doc", "text/html").await;
+    assert_eq!(r.status(), StatusCode::NOT_ACCEPTABLE);
+    assert_eq!(
+        get_as(&pod, "/", "image/png").await.status(),
+        StatusCode::NOT_ACCEPTABLE
+    );
+
+    pod.put("/note.txt", "text/plain", "hello").await;
+    let r = get_as(&pod, "/note.txt", "text/turtle").await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(text(r).await, "hello");
+}
+
+#[tokio::test]
+async fn invalid_rdf_is_rejected_and_not_stored() {
+    let pod = Pod::new().await;
+    let r = pod.put("/bad.ttl", "text/turtle", "<a> <b> .").await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert!(text(r).await.starts_with("invalid Turtle"));
+    assert_eq!(pod.get("/bad.ttl").await.status(), StatusCode::NOT_FOUND);
+
+    pod.req(Method::PUT, "/c/", &[("content-type", "text/turtle")], "")
+        .await;
+    let r = pod
+        .req(
+            Method::POST,
+            "/c/",
+            &[("content-type", "application/ld+json")],
+            "{\"@id\": ",
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let listing = text(get_as(&pod, "/c/", "application/n-triples").await).await;
+    assert!(!listing.contains("contains"), "{listing}");
+
+    // application/json is not an RDF media type: stored as is.
+    let r = pod
+        .put("/data.json", "application/json", "{not json-ld")
+        .await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn relative_iris_resolve_against_the_resource() {
+    let pod = Pod::new().await;
+    pod.req(Method::PUT, "/c/", &[("content-type", "text/turtle")], "")
+        .await;
+    let r = pod
+        .req(
+            Method::POST,
+            "/c/",
+            &[("content-type", "text/turtle"), ("slug", "x")],
+            "<#me> <#knows> <../other> .",
+        )
+        .await;
+    let location = r.headers()[header::LOCATION].to_str().unwrap().to_owned();
+    let nt = text(get_as(&pod, "/c/x", "application/n-triples").await).await;
+    assert!(nt.contains(&format!("<{location}#me>")), "{nt}");
+    assert!(nt.contains(&format!("<{BASE}other>")), "{nt}");
+}
+
+#[tokio::test]
+async fn containers_are_negotiated() {
+    let pod = Pod::new().await;
+    pod.put("/c/a.txt", "text/plain", "1").await;
+    let r = get_as(&pod, "/c/", "application/ld+json").await;
+    assert_eq!(content_type_of(&r), "application/ld+json");
+    let iri = format!("{BASE}c/");
+    let q = quads(&text(r).await, Format::JsonLd, &iri);
+    let contains = format!("<{iri}> <http://www.w3.org/ns/ldp#contains> <{iri}a.txt>");
+    assert!(q.iter().any(|t| t.starts_with(&contains)), "{q:?}");
+    assert_eq!(content_type_of(&pod.get("/c/").await), "text/turtle");
+}
+
+#[tokio::test]
+async fn representations_have_their_own_etags() {
+    let pod = Pod::new().await;
+    pod.put("/doc", "text/turtle", TTL).await;
+    let etag = |r: &Response| r.headers()[header::ETAG].to_str().unwrap().to_owned();
+    let turtle = etag(&pod.get("/doc").await);
+    let json = get_as(&pod, "/doc", "application/ld+json").await;
+    let json_tag = etag(&json);
+    assert_ne!(turtle, json_tag);
+    let json_len = text(json).await.len();
+
+    // HEAD reports the converted length.
+    let r = pod
+        .req(
+            Method::HEAD,
+            "/doc",
+            &[("accept", "application/ld+json")],
+            "",
+        )
+        .await;
+    assert_eq!(
+        r.headers()[header::CONTENT_LENGTH],
+        json_len.to_string().as_str()
+    );
+
+    // A cached JSON-LD copy revalidates against its own tag.
+    let h = [
+        ("accept", "application/ld+json"),
+        ("if-none-match", json_tag.as_str()),
+    ];
+    let r = pod.req(Method::GET, "/doc", &h, "").await;
+    assert_eq!(r.status(), StatusCode::NOT_MODIFIED);
+    let h = [
+        ("accept", "text/turtle"),
+        ("if-none-match", json_tag.as_str()),
+    ];
+    assert_eq!(
+        pod.req(Method::GET, "/doc", &h, "").await.status(),
+        StatusCode::OK
+    );
+
+    // A client that read JSON-LD can still update with If-Match.
+    let h = [
+        ("content-type", "text/turtle"),
+        ("if-match", json_tag.as_str()),
+    ];
+    assert_eq!(
+        pod.req(Method::PUT, "/doc", &h, "<#a> <#b> <#c> .")
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        pod.req(Method::PUT, "/doc", &h, "<#a> <#b> <#c> .")
+            .await
+            .status(),
+        StatusCode::PRECONDITION_FAILED
+    );
+}
+
+#[tokio::test]
+async fn accept_put_is_advertised() {
+    // server-accept-headers (Accept-Put; Accept-Patch comes with phase 3)
+    let pod = Pod::new().await;
+    pod.put("/doc", "text/turtle", TTL).await;
+    for path in ["/", "/doc"] {
+        let r = pod.req(Method::OPTIONS, path, &[], "").await;
+        assert_eq!(r.headers()["accept-put"], "*/*", "{path}");
+    }
 }
