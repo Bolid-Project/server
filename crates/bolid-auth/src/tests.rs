@@ -34,7 +34,7 @@ fn alice() -> Credentials {
     Credentials::Agent(Agent {
         webid: WEBID.into(),
         client_id: Some("https://app.example/id".into()),
-        issuer: ISSUER.into(),
+        issuer: Some(ISSUER.into()),
     })
 }
 

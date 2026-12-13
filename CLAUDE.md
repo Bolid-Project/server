@@ -44,12 +44,14 @@ Phases 6 to 9 each land as a separate crate behind a Cargo feature.
 
 | Path | What it is |
 | --- | --- |
-| `crates/bolid-server` | The `bolid` binary: axum app (`lib.rs`), LDP handlers (`ldp.rs`), CORS middleware (`cors.rs`), config (`config.rs`), entry point (`main.rs`), change events (`changes.rs`), notification endpoints and Solid-PREP (`notify.rs`, feature `notifications`), HTTP tests in `tests/` |
+| `crates/bolid-server` | The `bolid` binary: axum app (`lib.rs`), LDP handlers (`ldp.rs`), authorization dispatch between WAC and ACP (`access.rs`), CORS middleware (`cors.rs`), config (`config.rs`), entry point (`main.rs`), change events (`changes.rs`), notification endpoints and Solid-PREP (`notify.rs`, feature `notifications`), HTTP tests in `tests/` |
 | `crates/bolid-vocab` | IRI constants (`NamedNodeRef`) for the RDF vocabularies the specs use, declared with the `vocab!` macro |
 | `crates/bolid-ldp` | Solid/LDP semantics independent of HTTP framework and storage: `ResourcePath` (slash semantics, auxiliary `.acl`/`.meta` paths), `Link`/`Allow` headers, conditional requests, `Accept` negotiation (`accept::choose`), `Slug` sanitising, container triples |
 | `crates/bolid-rdf` | `Format` (the seven RDF syntaxes, strict media-type mapping) and `parse`/`serialize` of a `Document` (quads + prefixes) via `oxrdfio`. JSON-LD remote contexts are never fetched |
 | `crates/bolid-auth` | `Authenticator::authenticate` turns `Authorization: DPoP` + `DPoP` headers into `Credentials` (`Anonymous` or `Agent { webid, client_id, issuer }`). Verifies the token (issuer keys via OpenID discovery, `aud` solid, `exp`, `cnf.jkt`, `webid`), the DPoP proof (key thumbprint, `htm`, `htu`, `iat` window, `ath` when present, `jti` replay) and the WebID's `solid:oidcIssuer`. Fetches go through the `Fetch` trait: `HttpFetch` allows https, or http on loopback only. Feature `testing` has a fake provider (`TestIdp`, `StubFetch`) |
 | `crates/bolid-wac` | `Wac::access(path, Requester)` returns the modes granted to the requester and to the public (`Access`, rendered as `WAC-Allow`). Finds the effective ACL (own `.acl`, else nearest ancestor's `acl:default`), matches `acl:agent`/`agentClass`/local `agentGroup`, `acl:ClientCondition`/`IssuerCondition`, and `acl:origin` in strict mode only. ACL resources need Control on their subject. Reads documents through the `AclStore` trait; `owner_acl` and `grants_control` serve the root ACL |
+| `crates/bolid-acp` | Access Control Policy (feature `acp`): `Acp::access(path, Requester)` gathers the effective Policies (own ACR's `acp:accessControl`, ancestors' `acp:memberAccessControl`), evaluates `allOf`/`anyOf`/`noneOf` Matchers on agent, client and issuer (`PublicAgent`, `AuthenticatedAgent`, `OwnerAgent`, ...; `acp:vc` never matches) and returns WAC's `Access`. `owner_acr` and `grants_control` serve the root ACR |
+| `crates/bolid-httpsig` | HttpSig authentication (feature `httpsig`): `HttpSig::verify` checks an RFC 9421 signature named by `Authorization: HttpSig proof=<label>` (must cover `@method`, the target URI and `authorization`; `created` at most 5 min old), fetches the `keyid` URL (JSON `publicKeyJwk` + `controller`, or RDF `sec:` terms) and requires the controller WebID's profile to vouch for the key. Feature `testing` has `TestKey` |
 | `crates/bolid-patch` | `Patch::parse` (by media type: `text/n3`, `application/sparql-update`), `Patch::effects` (reads/inserts/deletes, for WAC) and `Patch::apply` to an `oxrdf::Dataset`. `PatchError` maps to 415/400/422/409. N3 Patch `where` is evaluated as a SPARQL BGP with `spareval`; SPARQL LOAD/CLEAR/CREATE/DROP are refused (422) |
 | `crates/bolid-notifications` | Solid Notifications and Solid-PREP independent of HTTP: `ChannelType` (the five 2023 channel types), `SubscriptionRequest::parse` (415/422 rules), `Event` (Activity Streams messages), the `Notifications` hub (`publish`, `subscribe`, `stream`, `remove`; channels in memory, push channels delivered by a task), and `prep` (Accept-Events negotiation, multipart framing). Reads topics through the `Topics` trait (WAC Read, current ETag) and pushes through `Deliver` |
 | `crates/bolid-storage` | `FsStore`: containers are directories, documents are files; names are percent-encoded and metadata sits in `!meta` sidecars (`!` never appears in an encoded name); atomic writes |
@@ -76,6 +78,7 @@ Run these before every commit; CI runs the same ones with `RUSTFLAGS=-D warnings
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy -p bolid-server --all-targets --no-default-features -- -D warnings
+cargo clippy -p bolid-server --all-targets --no-default-features --features acp -- -D warnings
 cargo test --workspace
 ```
 
@@ -136,7 +139,9 @@ spec/update-requirements.sh target/debug/bolid-spec
   are a 401 with
   `WWW-Authenticate: DPoP realm=..., algs=..., error=...`. `jsonwebtoken` is
   pinned to `~10.3` because later versions need Rust 1.88 (MSRV is 1.85).
-- **Authorization** (WAC) runs in the handlers in `ldp.rs`, under the same
+- **Authorization** (WAC, or ACP with `[access] system = "acp"` /
+  `--access-system acp`) runs in the handlers in `ldp.rs` through
+  `access::Authorizer`, under the same
   lock as the operation: GET/HEAD need Read; PUT needs Write to replace and
   Append to create; POST needs Append on the container; PATCH needs Append
   to insert, Read for conditions and deletes, Write to delete; DELETE needs
@@ -145,7 +150,13 @@ spec/update-requirements.sh target/debug/bolid-spec
   with Read. ACL resources must be RDF and belong to an existing resource;
   the root ACL cannot be deleted and must keep granting Control. No root ACL
   means everything is denied: `--owner` writes one at startup. Tests build
-  pods with a public root ACL (`Pod::new`) or Alice's (`WacPod`).
+  pods with a public root ACL (`Pod::new`) or Alice's (`WacPod`;
+  `WacPod::open` takes a config, e.g. ACP with `bolid_acp::owner_acr`). Under
+  ACP the `.acl` auxiliary resources are Access Control Resources: they get
+  `rel="type"` `acp:AccessControlResource` plus `acp:grant` and
+  `acp:attribute` links instead of WAC's condition links. Tests build apps
+  with `app_with_fetch`, which serves Solid-OIDC and HttpSig documents from a
+  `StubFetch`.
 - **RDF**: use the oxigraph family (`oxrdf`, `oxrdfio` over `oxttl`/`oxjsonld`/`oxrdfxml`,
   `spargebra`, `spareval`). Refer to IRIs through `bolid-vocab` constants, not
   string literals; add terms there when a feature needs them.

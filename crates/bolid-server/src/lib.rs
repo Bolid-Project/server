@@ -1,9 +1,11 @@
 //! Bolid, a Solid pod server.
 //!
 //! It serves LDP resources from the filesystem, with RDF content negotiation
-//! and PATCH, authenticates Solid-OIDC clients and authorizes every request
-//! with Web Access Control.
+//! and PATCH, authenticates Solid-OIDC (and, with the `httpsig` feature,
+//! HttpSig) clients and authorizes every request with Web Access Control or
+//! (with the `acp` feature) Access Control Policy.
 
+mod access;
 mod auth;
 mod changes;
 pub mod config;
@@ -17,7 +19,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
-use bolid_auth::{Authenticator, HttpFetch, Settings};
+use bolid_auth::{Authenticator, Fetch, HttpFetch, Settings};
 use bolid_storage::FsStore;
 use tower_http::trace::TraceLayer;
 
@@ -35,8 +37,11 @@ pub struct AppState {
     pub lock: Arc<tokio::sync::RwLock<()>>,
     /// Verifies Solid-OIDC credentials; caches issuer keys and WebID issuers.
     pub auth: Arc<Authenticator>,
-    /// Web Access Control settings.
-    pub wac: Arc<bolid_wac::Settings>,
+    /// The authorization system (WAC or ACP).
+    pub access: Arc<access::Authorizer>,
+    /// Verifies HttpSig credentials.
+    #[cfg(feature = "httpsig")]
+    pub httpsig: Arc<bolid_httpsig::HttpSig>,
     /// The notification hub: channels and the event bus.
     #[cfg(feature = "notifications")]
     pub notifications: Arc<bolid_notifications::Notifications>,
@@ -48,22 +53,28 @@ pub struct AppState {
 /// clients against identity providers over HTTPS.
 pub fn app(config: &Config, store: Arc<FsStore>) -> Router {
     let fetch = HttpFetch::new().expect("the TLS backend is available");
-    let auth = Authenticator::new(Arc::new(fetch), Settings::default());
-    app_with_auth(config, store, Arc::new(auth))
+    app_with_fetch(config, store, Arc::new(fetch))
 }
 
-/// Like [`app`], with a given authenticator (tests use a fake provider).
-pub fn app_with_auth(config: &Config, store: Arc<FsStore>, auth: Arc<Authenticator>) -> Router {
-    let wac = Arc::new(bolid_wac::Settings {
-        strict_origin: config.access.strict_origin,
-    });
+/// Like [`app`], fetching identity documents (issuer metadata and keys,
+/// WebID profiles, HttpSig keys) through `fetch` (tests serve fixtures).
+pub fn app_with_fetch(config: &Config, store: Arc<FsStore>, fetch: Arc<dyn Fetch>) -> Router {
+    let auth = Arc::new(Authenticator::new(fetch.clone(), Settings::default()));
+    #[cfg(not(feature = "httpsig"))]
+    let _ = fetch;
+    let access = Arc::new(access::Authorizer::new(&config.access));
     let state = AppState {
+        #[cfg(feature = "httpsig")]
+        httpsig: Arc::new(bolid_httpsig::HttpSig::new(
+            fetch,
+            bolid_httpsig::Settings::default(),
+        )),
         base_url: config.server.base_url.clone(),
         #[cfg(feature = "notifications")]
         notifications: notify::hub(
             &config.server.base_url,
             store.clone(),
-            wac.clone(),
+            access.clone(),
             &config.notifications,
         ),
         #[cfg(feature = "notifications")]
@@ -71,7 +82,7 @@ pub fn app_with_auth(config: &Config, store: Arc<FsStore>, auth: Arc<Authenticat
         store,
         lock: Arc::default(),
         auth,
-        wac,
+        access,
     };
     let router = Router::new();
     #[cfg(feature = "notifications")]
@@ -99,10 +110,11 @@ pub async fn open_store(config: &Config) -> anyhow::Result<Arc<FsStore>> {
     Ok(Arc::new(store))
 }
 
-/// Prepares a store for serving: writes the root ACL for the configured
-/// owner if the pod has none.
+/// Prepares a store for serving: writes the root ACL (or ACR) for the
+/// configured owner if the pod has none.
 pub async fn bootstrap(config: &Config, store: &FsStore) -> anyhow::Result<()> {
-    wac::bootstrap(store, config.access.owner.as_deref()).await
+    let access = access::Authorizer::new(&config.access);
+    wac::bootstrap(store, &access, config.access.owner.as_deref()).await
 }
 
 /// Initialises the global `tracing` subscriber from the configuration.

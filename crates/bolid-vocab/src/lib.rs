@@ -165,6 +165,19 @@ vocab!(
         CREATOR_AGENT => "CreatorAgent",
         OWNER_AGENT => "OwnerAgent",
         PUBLIC_CLIENT => "PublicClient",
+        AUTHENTICATED_CLIENT => "AuthenticatedClient",
+        PUBLIC_ISSUER => "PublicIssuer",
+        AUTHENTICATED_ISSUER => "AuthenticatedIssuer",
+        ALWAYS_SATISFIED_RESTRICTION => "AlwaysSatisfiedRestriction",
+        CONTEXT => "Context",
+        ATTRIBUTE => "attribute",
+        TARGET => "target",
+        CREATOR => "creator",
+        OWNER => "owner",
+        GRANT => "grant",
+        ACCESS_GRANT => "AccessGrant",
+        ACCESS_MODE => "AccessMode",
+        ACCESS_CONTROL_RESOURCE_PROP => "accessControlResource",
     }
 );
 
@@ -286,6 +299,27 @@ vocab!(
 );
 
 vocab!(
+    /// Security Vocabulary (keys referenced by HttpSig `keyid`s).
+    sec, "https://w3id.org/security#", {
+        CONTROLLER => "controller",
+        PUBLIC_KEY_JWK => "publicKeyJwk",
+        JSON_WEB_KEY_2020 => "JsonWebKey2020",
+        JSON_WEB_KEY => "JsonWebKey",
+        MULTIKEY => "Multikey",
+        VERIFICATION_METHOD => "verificationMethod",
+        AUTHENTICATION => "authentication",
+        ASSERTION_METHOD => "assertionMethod",
+    }
+);
+
+vocab!(
+    /// Cert ontology (WebID public keys).
+    cert, "http://www.w3.org/ns/auth/cert#", {
+        KEY => "key",
+    }
+);
+
+vocab!(
     /// Evaluation and Report Language.
     earl, "http://www.w3.org/ns/earl#", {
         ASSERTION => "Assertion",
@@ -316,6 +350,8 @@ mod tests {
             (pim::NS, pim::ALL),
             (acl::NS, acl::ALL),
             (acp::NS, acp::ALL),
+            (sec::NS, sec::ALL),
+            (cert::NS, cert::ALL),
             (notify::NS, notify::ALL),
             (foaf::NS, foaf::ALL),
             (vcard::NS, vcard::ALL),

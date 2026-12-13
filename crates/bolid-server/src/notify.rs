@@ -29,13 +29,13 @@ use bolid_notifications::{
     Subscriber, SubscriptionRequest, Topics,
 };
 use bolid_storage::FsStore;
-use bolid_wac::{Modes, Requester, Wac};
+use bolid_wac::{Modes, Requester};
 use futures_util::StreamExt;
 use serde_json::Value;
 
 use crate::AppState;
+use crate::access::Authorizer;
 use crate::config::NotificationsConfig;
-use crate::wac::StoreAcls;
 
 const JSON_LD: &str = "application/ld+json";
 pub const STORAGE_DESCRIPTION: &str = ".well-known/solid";
@@ -45,7 +45,7 @@ const PREFIX: &str = ".notifications/";
 pub fn hub(
     base_url: &str,
     store: Arc<FsStore>,
-    wac: Arc<bolid_wac::Settings>,
+    access: Arc<Authorizer>,
     config: &NotificationsConfig,
 ) -> Arc<Notifications> {
     let mut settings = Settings::new(format!("{base_url}{PREFIX}#sender"));
@@ -53,7 +53,7 @@ pub fn hub(
     let topics = StoreTopics {
         store,
         base_url: base_url.to_owned(),
-        wac,
+        access,
     };
     Notifications::new(Arc::new(topics), Arc::new(HttpDeliver::new()), settings)
 }
@@ -350,7 +350,7 @@ async fn unsubscribe(
 struct StoreTopics {
     store: Arc<FsStore>,
     base_url: String,
-    wac: Arc<bolid_wac::Settings>,
+    access: Arc<Authorizer>,
 }
 
 impl StoreTopics {
@@ -372,12 +372,8 @@ impl Topics for StoreTopics {
                 issuer: who.issuer.as_deref(),
                 origin: who.origin.as_deref(),
             };
-            let acls = StoreAcls {
-                store: &self.store,
-                base_url: &self.base_url,
-            };
-            Wac::new(&acls, &self.base_url, &self.wac)
-                .access(&path, &requester)
+            self.access
+                .access(&self.store, &self.base_url, &path, &requester)
                 .await
                 .is_ok_and(|a| a.user.contains(Modes::READ))
         })
