@@ -45,8 +45,17 @@ impl Pod {
     /// A pod that trusts a fake identity provider, with the given root ACL
     /// (Turtle) or none.
     async fn open(fetch: bolid_auth::testing::StubFetch, root_acl: Option<&str>) -> Self {
+        Self::open_with(fetch, root_acl, Config::default()).await
+    }
+
+    /// Like [`Pod::open`], with a given configuration (its storage root is
+    /// replaced by a temporary directory).
+    async fn open_with(
+        fetch: bolid_auth::testing::StubFetch,
+        root_acl: Option<&str>,
+        mut config: Config,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let mut config = Config::default();
         config.storage.root = dir.path().to_owned();
         let store = open_store(&config).await.unwrap();
         if let Some(acl) = root_acl {
@@ -541,10 +550,12 @@ async fn cors_simple_request_exposes_headers_and_varies() {
     let expose = h[header::ACCESS_CONTROL_EXPOSE_HEADERS].to_str().unwrap();
     assert!(expose.contains("Link") && expose.contains("ETag") && expose != "*");
     // One Vary line naming both, for clients that read only the first.
-    assert_eq!(
-        header_values(h, header::VARY),
-        vec!["Accept, Origin".to_owned()]
-    );
+    let vary = if cfg!(feature = "notifications") {
+        "Accept, Accept-Events, Origin"
+    } else {
+        "Accept, Origin"
+    };
+    assert_eq!(header_values(h, header::VARY), vec![vary.to_owned()]);
 }
 
 #[tokio::test]
@@ -1846,4 +1857,577 @@ async fn bootstrap_writes_the_owner_acl_once() {
     config.access.owner = Some(BOB.into());
     bolid_server::bootstrap(&config, &store).await.unwrap();
     assert_eq!(store.read(&acl).await.unwrap().unwrap(), written);
+}
+
+// --- Notifications (Solid Notifications Protocol, channels, Solid-PREP) ----
+
+#[cfg(feature = "notifications")]
+mod notifications {
+    use std::time::Duration;
+
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    const CONTEXT: &str = "https://www.w3.org/ns/solid/notification/v1";
+
+    async fn json_body(r: Response) -> Value {
+        serde_json::from_str(&text(r).await).unwrap()
+    }
+
+    fn request(channel_type: &str, topic: &str) -> String {
+        json!({"@context": [CONTEXT], "type": channel_type, "topic": topic}).to_string()
+    }
+
+    async fn subscribe(pod: &Pod, channel_type: &str, body: &str) -> Response {
+        pod.req(
+            Method::POST,
+            &format!("/.notifications/{channel_type}/"),
+            &[("content-type", "application/ld+json")],
+            body,
+        )
+        .await
+    }
+
+    /// The next chunk of a streamed body, as text.
+    async fn next_chunk(body: &mut Body) -> String {
+        let frame = tokio::time::timeout(Duration::from_secs(10), body.frame())
+            .await
+            .expect("a chunk arrives")
+            .expect("the stream is open")
+            .unwrap();
+        String::from_utf8(frame.into_data().unwrap().to_vec()).unwrap()
+    }
+
+    /// Collects chunks until one contains `needle`.
+    async fn read_until(body: &mut Body, needle: &str) -> String {
+        let mut all = String::new();
+        while !all.contains(needle) {
+            all.push_str(&next_chunk(body).await);
+        }
+        all
+    }
+
+    /// Path of a channel URL on the test pod.
+    fn local(url: &str) -> &str {
+        &url[BASE.len() - 1..]
+    }
+
+    #[tokio::test]
+    async fn resources_link_the_storage_description() {
+        // resource-server-link-storage-description-resource
+        let pod = Pod::new().await;
+        pod.put("/a.txt", "text/plain", "a").await;
+        for path in ["/", "/a.txt"] {
+            let r = pod.get(path).await;
+            assert!(links(&r).iter().any(|l| l.contains("/.well-known/solid>")
+                && l.contains("http://www.w3.org/ns/solid/terms#storageDescription")));
+        }
+    }
+
+    #[tokio::test]
+    async fn storage_description_lists_every_channel_type() {
+        // resource-server-description-resource-response
+        let pod = Pod::new().await;
+        let r = pod
+            .req(
+                Method::GET,
+                "/.well-known/solid",
+                &[("accept", "application/ld+json")],
+                "",
+            )
+            .await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(r.headers()[header::CONTENT_TYPE], "application/ld+json");
+        let text = text(r).await;
+        for t in [
+            "WebSocketChannel2023",
+            "StreamingHTTPChannel2023",
+            "EventSourceChannel2023",
+            "WebhookChannel2023",
+            "LDNChannel2023",
+        ] {
+            assert!(text.contains(&format!("{BASE}.notifications/{t}/")), "{t}");
+        }
+    }
+
+    #[tokio::test]
+    async fn subscription_service_describes_itself() {
+        let pod = Pod::new().await;
+        let r = pod.get("/.notifications/EventSourceChannel2023/").await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let v = json_body(r).await;
+        assert_eq!(v["channelType"], "EventSourceChannel2023");
+        let r = pod.get("/.notifications/NoSuchChannel/").await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        let r = pod
+            .req(
+                Method::OPTIONS,
+                "/.notifications/WebhookChannel2023/",
+                &[],
+                "",
+            )
+            .await;
+        assert!(
+            r.headers()[header::ALLOW]
+                .to_str()
+                .unwrap()
+                .contains("POST")
+        );
+    }
+
+    #[tokio::test]
+    async fn subscription_requests_are_validated() {
+        let pod = Pod::new().await;
+        let t = "StreamingHTTPChannel2023";
+        let ok = request(t, &format!("{BASE}a.txt"));
+        // subscription-server-subscription-request-content-type
+        let r = pod
+            .req(
+                Method::POST,
+                &format!("/.notifications/{t}/"),
+                &[("content-type", "text/turtle")],
+                &ok,
+            )
+            .await;
+        assert_eq!(r.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        // subscription-server-subscription-request-unprocessable-entity
+        for body in [
+            "not json".to_owned(),
+            request("WebhookChannel2023", &format!("{BASE}a.txt")),
+            request(t, "https://elsewhere.example/a"),
+            json!({"@context": "https://example.org/ctx", "type": t, "topic": format!("{BASE}a")})
+                .to_string(),
+            json!({"@context": [CONTEXT], "type": "WebhookChannel2023", "topic": format!("{BASE}a")})
+                .to_string(),
+        ] {
+            let r = subscribe(&pod, t, &body).await;
+            assert_eq!(r.status(), StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        }
+        let r = subscribe(&pod, "NoSuchChannel", &ok).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn streaming_http_channel_receives_changes() {
+        // notification-sender-notification-message-data-model
+        let pod = Pod::new().await;
+        pod.put("/a.ttl", "text/turtle", "<#a> <#b> <#c>.").await;
+        let r = subscribe(
+            &pod,
+            "StreamingHTTPChannel2023",
+            &request("StreamingHTTPChannel2023", &format!("{BASE}a.ttl")),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(r.headers()[header::CONTENT_TYPE], "application/ld+json");
+        let channel = json_body(r).await;
+        assert_eq!(channel["type"], "StreamingHTTPChannel2023");
+        assert_eq!(channel["topic"], format!("{BASE}a.ttl"));
+        let receive_from = channel["receiveFrom"].as_str().unwrap().to_owned();
+
+        let stream = pod.get(local(&receive_from)).await;
+        assert_eq!(stream.status(), StatusCode::OK);
+        let mut body = stream.into_body();
+        pod.put("/a.ttl", "text/turtle", "<#a> <#b> <#d>.").await;
+        let line = read_until(&mut body, "\n").await;
+        let message: Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(message["type"], "Update");
+        assert_eq!(message["object"], format!("{BASE}a.ttl"));
+        assert!(message["state"].is_string());
+        assert!(message["published"].is_string());
+
+        pod.req(Method::DELETE, "/a.ttl", &[], "").await;
+        let line = read_until(&mut body, "\n").await;
+        assert!(line.contains("\"Delete\""), "{line}");
+    }
+
+    #[tokio::test]
+    async fn event_source_channel_receives_container_membership() {
+        let pod = Pod::new().await;
+        pod.put("/c/x.txt", "text/plain", "x").await;
+        let r = subscribe(
+            &pod,
+            "EventSourceChannel2023",
+            &request("EventSourceChannel2023", &format!("{BASE}c/")),
+        )
+        .await;
+        let channel = json_body(r).await;
+        let receive_from = channel["receiveFrom"].as_str().unwrap().to_owned();
+        let stream = pod.get(local(&receive_from)).await;
+        assert_eq!(stream.headers()[header::CONTENT_TYPE], "text/event-stream");
+        let mut body = stream.into_body();
+        pod.req(
+            Method::POST,
+            "/c/",
+            &[("content-type", "text/plain"), ("slug", "y.txt")],
+            "y",
+        )
+        .await;
+        let event = read_until(&mut body, "\n\n").await;
+        assert!(event.starts_with("data: "), "{event}");
+        let message: Value = serde_json::from_str(event["data: ".len()..].trim()).unwrap();
+        assert_eq!(message["type"], "Add");
+        assert_eq!(message["object"], format!("{BASE}c/y.txt"));
+        assert_eq!(message["target"], format!("{BASE}c/"));
+    }
+
+    #[tokio::test]
+    async fn state_feature_sends_the_current_state_when_it_differs() {
+        let pod = Pod::new().await;
+        pod.put("/s.txt", "text/plain", "s").await;
+        let body = json!({
+            "@context": [CONTEXT],
+            "type": "StreamingHTTPChannel2023",
+            "topic": format!("{BASE}s.txt"),
+            "state": "\"stale\"",
+        })
+        .to_string();
+        let channel = json_body(subscribe(&pod, "StreamingHTTPChannel2023", &body).await).await;
+        let stream = pod
+            .get(local(channel["receiveFrom"].as_str().unwrap()))
+            .await;
+        let mut body = stream.into_body();
+        let line = read_until(&mut body, "\n").await;
+        assert!(line.contains("\"Update\""), "{line}");
+    }
+
+    #[tokio::test]
+    async fn websocket_channel_needs_an_upgrade() {
+        let pod = Pod::new().await;
+        let r = subscribe(
+            &pod,
+            "WebSocketChannel2023",
+            &request("WebSocketChannel2023", BASE),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let channel = json_body(r).await;
+        let receive_from = channel["receiveFrom"].as_str().unwrap();
+        assert!(receive_from.starts_with("ws://localhost:3000/.notifications/"));
+        let path = &receive_from["ws://localhost:3000".len()..];
+        let r = pod.get(path).await;
+        assert_eq!(r.status(), StatusCode::UPGRADE_REQUIRED);
+        // A channel of another type is not found under this service.
+        let other = path.replace("WebSocketChannel2023", "EventSourceChannel2023");
+        assert_eq!(pod.get(&other).await.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn websocket_channel_receives_changes() {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let pod = Pod::new().await;
+        let app = pod.app.clone();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let t = "WebSocketChannel2023";
+        let channel = json_body(subscribe(&pod, t, &request(t, BASE)).await).await;
+        let receive_from = channel["receiveFrom"].as_str().unwrap();
+        let url = receive_from.replace("localhost:3000", &address.to_string());
+        let mut request = url.into_client_request().unwrap();
+        request
+            .headers_mut()
+            .insert("sec-websocket-protocol", "solid-0.1".parse().unwrap());
+        let (mut socket, response) = tokio_tungstenite::connect_async(request).await.unwrap();
+        assert_eq!(response.headers()["sec-websocket-protocol"], "solid-0.1");
+
+        pod.put("/ws.txt", "text/plain", "ws").await;
+        let message = tokio::time::timeout(Duration::from_secs(10), socket.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let message: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+        assert_eq!(message["type"], "Add");
+        assert_eq!(message["target"], BASE);
+
+        // Unsubscribing closes the socket.
+        pod.req(
+            Method::DELETE,
+            local(channel["id"].as_str().unwrap()),
+            &[],
+            "",
+        )
+        .await;
+        loop {
+            match tokio::time::timeout(Duration::from_secs(10), socket.next())
+                .await
+                .unwrap()
+            {
+                None | Some(Err(_)) => break,
+                Some(Ok(m)) if m.is_close() => break,
+                Some(Ok(_)) => {}
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn unsubscribing_closes_the_channel() {
+        let pod = Pod::new().await;
+        let channel = json_body(
+            subscribe(
+                &pod,
+                "StreamingHTTPChannel2023",
+                &request("StreamingHTTPChannel2023", BASE),
+            )
+            .await,
+        )
+        .await;
+        let path = local(channel["id"].as_str().unwrap()).to_owned();
+        let stream = pod.get(&path).await;
+        let mut body = stream.into_body();
+        let r = pod.req(Method::DELETE, &path, &[], "").await;
+        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+        let end = tokio::time::timeout(Duration::from_secs(10), body.frame())
+            .await
+            .unwrap();
+        assert!(end.is_none());
+        assert_eq!(pod.get(&path).await.status(), StatusCode::NOT_FOUND);
+        let r = pod.req(Method::DELETE, &path, &[], "").await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    }
+
+    /// A local HTTP server that records the bodies POSTed to it.
+    async fn inbox() -> (String, tokio::sync::mpsc::UnboundedReceiver<String>) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let app = axum::Router::new().route(
+            "/inbox",
+            axum::routing::post(move |body: String| {
+                let tx = tx.clone();
+                async move {
+                    let _ = tx.send(body);
+                    StatusCode::OK
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (format!("http://{address}/inbox"), rx)
+    }
+
+    async fn push_pod() -> Pod {
+        let mut config = Config::default();
+        config.notifications.allow_http_send_to = true;
+        Pod::open_with(
+            bolid_auth::testing::StubFetch::default(),
+            Some(PUBLIC_ROOT_ACL),
+            config,
+        )
+        .await
+    }
+
+    fn push_request(channel_type: &str, topic: &str, send_to: &str) -> String {
+        json!({"@context": [CONTEXT], "type": channel_type, "topic": topic, "sendTo": send_to})
+            .to_string()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn webhook_channel_posts_notifications() {
+        let pod = push_pod().await;
+        let (url, mut received) = inbox().await;
+        let t = "WebhookChannel2023";
+        let r = subscribe(&pod, t, &push_request(t, &format!("{BASE}w.txt"), &url)).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let channel = json_body(r).await;
+        assert_eq!(channel["sendTo"], url);
+        assert!(channel["sender"].is_string());
+        assert!(channel.get("receiveFrom").is_none());
+        // Its id describes it.
+        let r = pod.get(local(channel["id"].as_str().unwrap())).await;
+        assert_eq!(json_body(r).await["type"], t);
+
+        pod.put("/w.txt", "text/plain", "w").await;
+        let message = tokio::time::timeout(Duration::from_secs(10), received.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let message: Value = serde_json::from_str(&message).unwrap();
+        assert_eq!(message["type"], "Create");
+        assert_eq!(message["object"], format!("{BASE}w.txt"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ldn_channel_is_created_as_a_resource() {
+        let pod = push_pod().await;
+        let (url, mut received) = inbox().await;
+        let t = "LDNChannel2023";
+        let r = subscribe(&pod, t, &push_request(t, BASE, &url)).await;
+        assert_eq!(r.status(), StatusCode::CREATED);
+        let location = r.headers()[header::LOCATION].to_str().unwrap().to_owned();
+        assert_eq!(json_body(r).await["id"], location);
+        pod.put("/n.txt", "text/plain", "n").await;
+        let message = tokio::time::timeout(Duration::from_secs(10), received.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(message.contains("\"Add\""), "{message}");
+    }
+
+    #[tokio::test]
+    async fn push_channels_need_an_https_send_to() {
+        let pod = Pod::new().await;
+        let t = "WebhookChannel2023";
+        let r = subscribe(&pod, t, &push_request(t, BASE, "http://127.0.0.1:9/inbox")).await;
+        assert_eq!(r.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let r = subscribe(&pod, t, &request(t, BASE)).await;
+        assert_eq!(r.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[tokio::test]
+    async fn subscribing_needs_read_access() {
+        let pod = WacPod::new().await;
+        let t = "StreamingHTTPChannel2023";
+        let body = request(t, BASE);
+        let path = format!("/.notifications/{t}/");
+        let ct = [("content-type", "application/ld+json")];
+        let r = pod.req(None, Method::POST, &path, &ct, &body).await;
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+        assert!(r.headers().contains_key(header::WWW_AUTHENTICATE));
+        let r = pod.req(Some(BOB), Method::POST, &path, &ct, &body).await;
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
+        let r = pod.req(Some(ALICE), Method::POST, &path, &ct, &body).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let channel = json_body(r).await;
+        let channel_path = local(channel["id"].as_str().unwrap()).to_owned();
+        // Only the subscriber can unsubscribe.
+        let r = pod.req(None, Method::DELETE, &channel_path, &[], "").await;
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+        let r = pod
+            .req(Some(BOB), Method::DELETE, &channel_path, &[], "")
+            .await;
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
+        let r = pod
+            .req(Some(ALICE), Method::DELETE, &channel_path, &[], "")
+            .await;
+        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    }
+
+    // --- Solid-PREP --------------------------------------------------------
+
+    #[tokio::test]
+    async fn responses_advertise_prep() {
+        let pod = Pod::new().await;
+        let r = pod.get("/").await;
+        assert!(
+            r.headers()["accept-events"]
+                .to_str()
+                .unwrap()
+                .starts_with("\"prep\"")
+        );
+        assert!(!r.headers().contains_key("events"));
+        let vary = header_values(r.headers(), header::VARY).join(", ");
+        assert!(vary.contains("Accept-Events"), "{vary}");
+    }
+
+    #[tokio::test]
+    async fn prep_streams_notifications_after_the_representation() {
+        let pod = Pod::new().await;
+        pod.put("/p.txt", "text/plain", "hello").await;
+        let r = pod
+            .req(
+                Method::GET,
+                "/p.txt",
+                &[("accept-events", "\"prep\";accept=\"application/ld+json\"")],
+                "",
+            )
+            .await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let events = r.headers()["events"].to_str().unwrap().to_owned();
+        assert!(
+            events.contains("protocol=\"prep\"") && events.contains("status=200"),
+            "{events}"
+        );
+        let content_type = r.headers()[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        assert!(
+            content_type.starts_with("multipart/mixed"),
+            "{content_type}"
+        );
+        let mut body = r.into_body();
+        let head = read_until(&mut body, "hello").await;
+        assert!(head.contains("text/plain"), "{head}");
+
+        pod.put("/p.txt", "text/plain", "bye").await;
+        let update = read_until(&mut body, "Update").await;
+        assert!(update.contains("application/ld+json"), "{update}");
+        pod.req(Method::DELETE, "/p.txt", &[], "").await;
+        let rest = read_until(&mut body, "Delete").await;
+        assert!(rest.contains("Delete"));
+        // The stream ends after the topic is deleted.
+        loop {
+            match tokio::time::timeout(Duration::from_secs(10), body.frame())
+                .await
+                .unwrap()
+            {
+                None => break,
+                Some(frame) => drop(frame.unwrap()),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn prep_refuses_unknown_formats_and_non_200_responses() {
+        let pod = Pod::new().await;
+        let r = pod.put("/q.txt", "text/plain", "q").await;
+        let etag = r.headers()[header::ETAG].to_str().unwrap().to_owned();
+        let r = pod
+            .req(
+                Method::GET,
+                "/q.txt",
+                &[("accept-events", "\"prep\";accept=\"text/plain\"")],
+                "",
+            )
+            .await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert!(
+            r.headers()["events"]
+                .to_str()
+                .unwrap()
+                .contains("status=406")
+        );
+        assert_eq!(text(r).await, "q");
+        let r = pod
+            .req(
+                Method::GET,
+                "/q.txt",
+                &[("accept-events", "\"prep\""), ("if-none-match", &etag)],
+                "",
+            )
+            .await;
+        assert_eq!(r.status(), StatusCode::NOT_MODIFIED);
+        assert!(
+            r.headers()["events"]
+                .to_str()
+                .unwrap()
+                .contains("status=412")
+        );
+    }
+
+    #[tokio::test]
+    async fn prep_default_format_is_rfc822() {
+        let pod = Pod::new().await;
+        pod.put("/m.txt", "text/plain", "m").await;
+        let r = pod
+            .req(Method::GET, "/m.txt", &[("accept-events", "\"prep\"")], "")
+            .await;
+        assert!(
+            r.headers()["events"]
+                .to_str()
+                .unwrap()
+                .contains("status=200")
+        );
+        let mut body = r.into_body();
+        read_until(&mut body, "m").await;
+        pod.put("/m.txt", "text/plain", "n").await;
+        // Digest parts default to message/rfc822: headers only.
+        let part = read_until(&mut body, "Method: PUT").await;
+        assert!(part.contains("ETag: "), "{part}");
+    }
 }

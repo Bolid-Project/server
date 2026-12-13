@@ -22,6 +22,15 @@ root = "data"
 # Off by default: it locks out every app whose origin no ACL lists.
 strict_origin = false
 
+[notifications]
+# Longest life of a notification channel, in seconds (clients may ask for less
+# with endAt).
+max_channel_lifetime = 86400
+# How long a Solid-PREP response stays open, in seconds.
+prep_lifetime = 3600
+# Let webhook and LDN channels deliver to http: URLs. Only https: by default.
+allow_http_send_to = false
+
 [log]
 # tracing env-filter syntax (--log, BOLID_LOG).
 filter = "info"

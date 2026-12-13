@@ -11,6 +11,10 @@
 @prefix bolid: <https://github.com/Bolid-Project/server/ns#> .
 @prefix sopr: <https://solidproject.org/TR/protocol#> .
 @prefix wac: <https://solidproject.org/TR/wac#> .
+@prefix notp: <https://solidproject.org/TR/notifications-protocol#> .
+@prefix wsc: <https://solid.github.io/notifications/websocket-channel-2023#> .
+@prefix esc: <https://solid.github.io/notifications/eventsource-channel-2023#> .
+@prefix ldnc: <https://solid.github.io/notifications/ldn-channel-2023#> .
 
 # Phases 1-3: LDP, RDF content negotiation, PATCH. Every harness test that
 # references one of these passes (CI runs on 2026-12-13). Requirements with no
@@ -78,3 +82,31 @@ wac:client-link-acl bolid:status bolid:NotApplicable .
 wac:client-acl-uri bolid:status bolid:NotApplicable .
 wac:client-wac-allow bolid:status bolid:NotApplicable .
 wac:client-wac-allow-parsing bolid:status bolid:NotApplicable .
+
+# Phase 6: Solid Notifications Protocol, every channel type and Solid-PREP
+# (feature `notifications`, on by default). No harness suite covers them yet;
+# the in-process tests in crates/bolid-notifications and the `notifications`
+# module of crates/bolid-server/tests/http.rs do. The per-resource
+# description resource (resource-server-link-resource-description-resource)
+# is still planned. Streaming HTTP, Webhook and Solid-PREP publish no
+# machine-readable requirements yet.
+notp:resource-server-link-storage-description-resource bolid:status bolid:Implemented .
+notp:resource-server-description-resource-accept bolid:status bolid:Implemented .
+notp:resource-server-description-resource-response bolid:status bolid:Implemented .
+notp:subscription-server-subscription-request-methods bolid:status bolid:Implemented .
+notp:subscription-server-subscription-request-accept bolid:status bolid:Implemented .
+notp:subscription-server-subscription-request-content-type bolid:status bolid:Implemented .
+notp:subscription-server-subscription-request-profile-unrecognised bolid:status bolid:Implemented .
+notp:subscription-server-subscription-request-unprocessable-entity bolid:status bolid:Implemented .
+notp:subscription-server-subscription-response bolid:status bolid:Implemented .
+notp:notification-sender-notification-message-data-model bolid:status bolid:Implemented .
+notp:subscription-client-subscription-request bolid:status bolid:NotApplicable .
+notp:notification-receiver-notification-message-data-model bolid:status bolid:NotApplicable .
+wsc:client-subscription-type bolid:status bolid:NotApplicable .
+wsc:client-subscription-feature bolid:status bolid:NotApplicable .
+esc:client-subscription-type bolid:status bolid:NotApplicable .
+esc:client-subscription-feature bolid:status bolid:NotApplicable .
+ldnc:subscription-server-subscription-response bolid:status bolid:Implemented .
+ldnc:notification-sender-notification-message-data-model bolid:status bolid:Implemented .
+ldnc:subscription-client-subscription-request bolid:status bolid:NotApplicable .
+ldnc:notification-receiver-notification-message-data-model bolid:status bolid:NotApplicable .
