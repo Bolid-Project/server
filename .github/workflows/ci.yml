@@ -31,15 +31,8 @@ jobs:
   coverage:
     name: Code coverage
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      # Upload to GitHub Code Quality, which the "Restrict code coverage" rule reads.
-      code-quality: write
     steps:
-      # Check out the PR head, not the merge commit, so line numbers match the diff.
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: llvm-tools-preview
@@ -64,16 +57,8 @@ jobs:
         with:
           name: coverage
           path: coverage/
-      - name: Upload coverage to GitHub
-        # Fork PRs get a read-only token and cannot upload.
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-        uses: actions/upload-code-coverage@v1
-        with:
-          file: coverage/cobertura.xml
-          language: Rust
-          label: code-coverage/cargo-llvm-cov
-      # Same threshold as the main ruleset's "Restrict code coverage" rule, so the
-      # failure shows in CI too. Do not lower it to get green: add tests.
+      # The 80% gate. Make "Code coverage" a required check on main so PRs under
+      # it cannot merge. Do not lower the threshold to get green: add tests.
       - name: Require 80% line coverage
         run: cargo llvm-cov report --summary-only --fail-under-lines 80
 
