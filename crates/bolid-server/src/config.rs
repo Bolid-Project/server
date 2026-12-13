@@ -23,6 +23,10 @@ pub struct Cli {
     #[arg(long, env = "BOLID_BASE_URL")]
     pub base_url: Option<String>,
 
+    /// Directory where resources are stored.
+    #[arg(long, env = "BOLID_STORAGE_ROOT")]
+    pub storage_root: Option<PathBuf>,
+
     /// Log filter in `tracing` env-filter syntax, e.g. `info,bolid_server=debug`.
     #[arg(long, env = "BOLID_LOG")]
     pub log: Option<String>,
@@ -48,6 +52,7 @@ pub enum LogFormat {
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub server: ServerConfig,
+    pub storage: StorageConfig,
     pub log: LogConfig,
 }
 
@@ -58,6 +63,15 @@ pub struct ServerConfig {
     pub bind: SocketAddr,
     /// Public base URL. Always ends with `/` once loaded.
     pub base_url: String,
+    /// Largest request body accepted, in bytes.
+    pub max_body_size: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StorageConfig {
+    /// Directory holding the pod's resources. Created if missing.
+    pub root: PathBuf,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -72,6 +86,15 @@ impl Default for ServerConfig {
         Self {
             bind: SocketAddr::from(([127, 0, 0, 1], 3000)),
             base_url: "http://localhost:3000/".to_owned(),
+            max_body_size: 100 * 1024 * 1024,
+        }
+    }
+}
+
+impl Default for StorageConfig {
+    fn default() -> Self {
+        Self {
+            root: PathBuf::from("data"),
         }
     }
 }
@@ -99,6 +122,8 @@ pub enum ConfigError {
     },
     #[error("base URL {0:?} must start with http:// or https://")]
     BaseUrlScheme(String),
+    #[error("base URL {0:?} must not have a path, query or fragment yet")]
+    BaseUrlPath(String),
 }
 
 impl Config {
@@ -113,6 +138,9 @@ impl Config {
         }
         if let Some(base_url) = &cli.base_url {
             config.server.base_url.clone_from(base_url);
+        }
+        if let Some(root) = &cli.storage_root {
+            config.storage.root.clone_from(root);
         }
         if let Some(filter) = &cli.log {
             config.log.filter.clone_from(filter);
@@ -147,6 +175,11 @@ impl Config {
         }
         if !url.ends_with('/') {
             url.push('/');
+        }
+        // Pods served under a sub-path need path rewriting; not supported yet.
+        let after_scheme = url.split_once("://").map_or("", |(_, rest)| rest);
+        if after_scheme.trim_end_matches('/').contains(['/', '?', '#']) {
+            return Err(ConfigError::BaseUrlPath(url.clone()));
         }
         Ok(())
     }
@@ -193,6 +226,18 @@ mod tests {
         assert_eq!(config.server.bind.port(), 4000);
         assert_eq!(config.server.base_url, "https://pod.example/");
         assert_eq!(config.log.format, LogFormat::Json);
+    }
+
+    #[test]
+    fn base_url_with_path_is_rejected() {
+        let err = Config::load(&cli(&["--base-url", "https://pod.example/alice/"])).unwrap_err();
+        assert!(matches!(err, ConfigError::BaseUrlPath(_)));
+    }
+
+    #[test]
+    fn storage_root_flag_overrides_default() {
+        let config = Config::load(&cli(&["--storage-root", "/srv/pod"])).unwrap();
+        assert_eq!(config.storage.root, PathBuf::from("/srv/pod"));
     }
 
     #[test]

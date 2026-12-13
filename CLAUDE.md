@@ -44,8 +44,10 @@ Phases 6 to 9 each land as a separate crate behind a Cargo feature.
 
 | Path | What it is |
 | --- | --- |
-| `crates/bolid-server` | The `bolid` binary: axum app (`lib.rs`), config (`config.rs`), entry point (`main.rs`), HTTP tests in `tests/` |
+| `crates/bolid-server` | The `bolid` binary: axum app (`lib.rs`), LDP handlers (`ldp.rs`), CORS middleware (`cors.rs`), config (`config.rs`), entry point (`main.rs`), HTTP tests in `tests/` |
 | `crates/bolid-vocab` | IRI constants (`NamedNodeRef`) for the RDF vocabularies the specs use, declared with the `vocab!` macro |
+| `crates/bolid-ldp` | Solid/LDP semantics independent of HTTP framework and storage: `ResourcePath` (slash semantics, auxiliary `.acl`/`.meta` paths), `Link`/`Allow` headers, conditional requests, `Slug` sanitising, container Turtle |
+| `crates/bolid-storage` | `FsStore`: containers are directories, documents are files; names are percent-encoded and metadata sits in `!meta` sidecars (`!` never appears in an encoded name); atomic writes |
 | `crates/bolid-spec` | CLI that extracts spec requirements from RDFa and checks harness EARL reports against them |
 | `spec/specs.txt` | The specs we track, one `<name> <IRI>` per line |
 | `spec/requirements/` | Extracted requirement snapshots (generated, committed) |
@@ -55,8 +57,8 @@ Phases 6 to 9 each land as a separate crate behind a Cargo feature.
 | `bolid.example.toml` | Example configuration file |
 | `shell.nix` | Pinned Nix dev shell: Rust toolchain plus curl, jq and the Docker CLI |
 
-Planned crates (from the plan, not yet created): `bolid-ldp`, `bolid-rdf`,
-`bolid-storage`, `bolid-auth`, `bolid-wac`. Keep spec logic in library crates
+Planned crates (from the plan, not yet created): `bolid-rdf`, `bolid-auth`,
+`bolid-wac`. Keep spec logic in library crates
 and keep `bolid-server` a thin HTTP layer.
 
 ## Commands
@@ -76,7 +78,7 @@ cargo test --workspace
 Run the server:
 
 ```sh
-cargo run -p bolid-server -- --bind 127.0.0.1:3000 --base-url http://localhost:3000/
+cargo run -p bolid-server -- --bind 127.0.0.1:3000 --base-url http://localhost:3000/ --storage-root ./data
 ```
 
 Config precedence: defaults, then the TOML file from `--config`, then flags or
@@ -130,5 +132,7 @@ spec/update-requirements.sh target/debug/bolid-spec
 - The CTH uses a Community Solid Server container as the IdP for the `alice`
   and `bob` test users (`conformance/create-users.sh`).
 - The reports directory must be world-writable (`run.sh` handles it).
-- Until phase 1 adds ACL discovery (`Link: rel="acl"`), the harness stops at
-  "Cannot get ACL url" and produces no report. That is expected.
+- `run.sh` creates the `/test/` container with a plain PUT before the run
+  (possible only while there is no authentication; revisit in phase 4).
+- WAC tests use `retry until` on the expected 403, so until phase 5 each one
+  retries and times out: a full run takes around 20 minutes.

@@ -25,3 +25,6 @@ rustc-ice-*.txt
 
 # Conformance harness output
 /reports/
+
+# Default pod storage when running locally
+/data/
