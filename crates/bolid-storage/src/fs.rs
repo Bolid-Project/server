@@ -10,7 +10,8 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_perc
 use tokio::sync::Mutex;
 
 use crate::{
-    ContainerMeta, DeleteOutcome, DocumentMeta, Entry, Members, Result, StoreError, WriteOutcome,
+    ContainerMeta, DeleteOutcome, DocumentMeta, Entry, Members, Result, StoreError,
+    StoredDocumentMeta, WriteOutcome,
 };
 
 /// Everything except unreserved characters is encoded, so `!` (used for
@@ -68,23 +69,36 @@ impl FsStore {
             Ok(Some(Entry::Container(meta)))
         } else {
             let file = self.data_path(path);
-            if !is_file(&file).await? {
+            let Some(meta) = self.document_meta(path, &file).await? else {
+                return Ok(None);
+            };
+            Ok(Some(Entry::Document(meta)))
+        }
+    }
+
+    async fn document_meta(
+        &self,
+        path: &ResourcePath,
+        file: &Path,
+    ) -> Result<Option<DocumentMeta>> {
+        let md = match tokio::fs::metadata(file).await {
+            Ok(md) if md.is_file() => md,
+            Ok(_) => return Ok(None),
+            Err(e) if e.kind() == ErrorKind::NotFound || e.kind() == ErrorKind::NotADirectory => {
                 return Ok(None);
             }
-            match read_meta::<DocumentMeta>(&self.document_meta_file(path), path).await? {
-                Some(meta) => Ok(Some(Entry::Document(meta))),
-                None => {
-                    // Data without metadata: written outside the server.
-                    let md = tokio::fs::metadata(&file).await?;
-                    Ok(Some(Entry::Document(DocumentMeta {
-                        content_type: "application/octet-stream".to_owned(),
-                        etag: etag_from_parts(md.len(), md.modified()?),
-                        modified: md.modified()?,
-                        size: md.len(),
-                    })))
-                }
-            }
-        }
+            Err(e) => return Err(e.into()),
+        };
+        // Data without metadata was written outside the server.
+        let content_type = read_meta::<StoredDocumentMeta>(&self.document_meta_file(path), path)
+            .await?
+            .map_or_else(|| "application/octet-stream".to_owned(), |m| m.content_type);
+        Ok(Some(DocumentMeta {
+            content_type,
+            etag: etag_for(&md)?,
+            modified: md.modified()?,
+            size: md.len(),
+        }))
     }
 
     /// Whether the same name exists with the other slash semantics.
@@ -151,19 +165,20 @@ impl FsStore {
         } else {
             WriteOutcome::Created
         };
-        let modified = SystemTime::now();
-        let meta = DocumentMeta {
+        let stored = StoredDocumentMeta {
             content_type: content_type.to_owned(),
-            etag: etag_from_content(&body, modified),
-            modified,
-            size: body.len() as u64,
         };
-        write_atomic(&file, &body).await?;
+        // Metadata first: a crash before the data rename leaves the old bytes
+        // with the new content type, never new bytes described as the old ones.
         write_atomic(
             &self.document_meta_file(path),
-            &serde_json::to_vec(&meta).expect("metadata serialises"),
+            &serde_json::to_vec(&stored).expect("metadata serialises"),
         )
         .await?;
+        write_atomic(&file, &body).await?;
+        let meta = self.document_meta(path, &file).await?.ok_or_else(|| {
+            std::io::Error::new(ErrorKind::NotFound, "document vanished after write")
+        })?;
         if outcome == WriteOutcome::Created {
             if let Some(parent) = path.parent() {
                 self.write_container_meta(&parent).await?;
@@ -243,9 +258,12 @@ impl FsStore {
                 bolid_ldp::AuxiliaryKind::Acl,
                 bolid_ldp::AuxiliaryKind::Description,
             ] {
+                // `x.acl/` could be a container; only a document is auxiliary.
                 if let Some(aux) = path.auxiliary(kind) {
-                    remove_if_exists(&self.data_path(&aux)).await?;
-                    remove_if_exists(&self.document_meta_file(&aux)).await?;
+                    if is_file(&self.data_path(&aux)).await? {
+                        remove_if_exists(&self.data_path(&aux)).await?;
+                        remove_if_exists(&self.document_meta_file(&aux)).await?;
+                    }
                 }
             }
         }
@@ -323,18 +341,20 @@ fn encode(segment: &str) -> String {
     utf8_percent_encode(segment, ENCODE).to_string()
 }
 
-fn etag_from_content(body: &[u8], modified: SystemTime) -> String {
+/// Entity tag from the data file's identity, size and modification time.
+/// Every write renames a new file into place, so on Unix the inode alone
+/// already changes with each version.
+fn etag_for(md: &std::fs::Metadata) -> std::io::Result<String> {
     let mut hasher = DefaultHasher::new();
-    body.hash(&mut hasher);
-    modified.hash(&mut hasher);
-    format!("\"{:016x}-{:x}\"", hasher.finish(), body.len())
-}
-
-fn etag_from_parts(len: u64, modified: SystemTime) -> String {
-    let mut hasher = DefaultHasher::new();
-    len.hash(&mut hasher);
-    modified.hash(&mut hasher);
-    format!("\"{:016x}-{len:x}\"", hasher.finish())
+    md.len().hash(&mut hasher);
+    md.modified()?.hash(&mut hasher);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        md.ino().hash(&mut hasher);
+        md.dev().hash(&mut hasher);
+    }
+    Ok(format!("\"{:016x}-{:x}\"", hasher.finish(), md.len()))
 }
 
 async fn read_meta<T: serde::de::DeserializeOwned>(
@@ -513,6 +533,38 @@ mod tests {
         // Only the container's own ACL is left, so it counts as empty.
         assert_eq!(s.delete(&p("/a/")).await.unwrap(), DeleteOutcome::Deleted);
         assert!(s.get(&p("/a/")).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn container_named_like_an_acl_survives_document_delete() {
+        let (_d, s) = store().await;
+        s.put_document(&p("/x"), "text/plain", Bytes::new())
+            .await
+            .unwrap();
+        s.create_container(&p("/x.acl/")).await.unwrap();
+        assert_eq!(s.delete(&p("/x")).await.unwrap(), DeleteOutcome::Deleted);
+        assert!(s.get(&p("/x.acl/")).await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn etag_and_size_follow_the_data_file() {
+        let (d, s) = store().await;
+        let (_, written) = s
+            .put_document(&p("/x"), "text/plain", Bytes::from_static(b"abc"))
+            .await
+            .unwrap();
+        let Some(Entry::Document(read)) = s.get(&p("/x")).await.unwrap() else {
+            panic!("expected document");
+        };
+        assert_eq!(written, read);
+        // Data replaced behind the server's back: the tag must change.
+        std::fs::write(d.path().join("x.tmp"), b"abcdef").unwrap();
+        std::fs::rename(d.path().join("x.tmp"), d.path().join("x")).unwrap();
+        let Some(Entry::Document(after)) = s.get(&p("/x")).await.unwrap() else {
+            panic!("expected document");
+        };
+        assert_ne!(after.etag, read.etag);
+        assert_eq!(after.size, 6);
     }
 
     #[tokio::test]

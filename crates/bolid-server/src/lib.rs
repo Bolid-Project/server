@@ -22,6 +22,10 @@ pub use config::Config;
 pub struct AppState {
     pub base_url: String,
     pub store: Arc<FsStore>,
+    /// Reads share it; writes hold it exclusively for their whole request, so
+    /// precondition checks, name choice and the write happen atomically and
+    /// readers never see a half-published version.
+    pub lock: Arc<tokio::sync::RwLock<()>>,
 }
 
 /// Builds the HTTP application on top of an opened store.
@@ -29,6 +33,7 @@ pub fn app(config: &Config, store: Arc<FsStore>) -> Router {
     let state = AppState {
         base_url: config.server.base_url.clone(),
         store,
+        lock: Arc::default(),
     };
     Router::new()
         .fallback(ldp::handle)

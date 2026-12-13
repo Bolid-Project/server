@@ -5,11 +5,10 @@
 //! allowed request headers mirror whatever the preflight asks for. Exposed
 //! response headers are listed explicitly: the protocol's tests reject `*`.
 
-use axum::body::Body;
 use axum::extract::Request;
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, header};
 use axum::middleware::Next;
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 
 const ALLOW_METHODS: &str = "GET, HEAD, OPTIONS, POST, PUT, PATCH, DELETE";
 
@@ -25,35 +24,35 @@ pub async fn layer(request: Request, next: Next) -> Response {
             .headers()
             .contains_key(header::ACCESS_CONTROL_REQUEST_METHOD);
 
+    let requested_headers = request
+        .headers()
+        .get(header::ACCESS_CONTROL_REQUEST_HEADERS)
+        .cloned();
+
+    // Preflights still reach the OPTIONS handler, so they describe the
+    // resource (Allow, Accept-Post, Link) like any other OPTIONS response.
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
     if is_preflight {
-        let mut response = (StatusCode::NO_CONTENT, Body::empty()).into_response();
-        let headers = response.headers_mut();
         headers.insert(
             header::ACCESS_CONTROL_ALLOW_METHODS,
             HeaderValue::from_static(ALLOW_METHODS),
         );
-        if let Some(requested) = request
-            .headers()
-            .get(header::ACCESS_CONTROL_REQUEST_HEADERS)
-        {
-            headers.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, requested.clone());
+        if let Some(requested) = requested_headers {
+            headers.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, requested);
         }
         headers.insert(
             header::ACCESS_CONTROL_MAX_AGE,
             HeaderValue::from_static("1728000"),
         );
-        decorate(headers, origin.as_ref());
         headers.append(
             header::VARY,
             HeaderValue::from_static(
                 "Access-Control-Request-Method, Access-Control-Request-Headers",
             ),
         );
-        return response;
     }
-
-    let mut response = next.run(request).await;
-    decorate(response.headers_mut(), origin.as_ref());
+    decorate(headers, origin.as_ref());
     response
 }
 

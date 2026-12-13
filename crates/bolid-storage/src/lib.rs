@@ -10,8 +10,10 @@
 //!   name.
 //!
 //! Writes go to a temporary file first and are renamed into place, so a crash
-//! never leaves a half-written resource. Concurrent writes to the same
-//! resource are serialised by a store-wide lock; reads are not blocked.
+//! never leaves a half-written resource. Writes are serialised by a
+//! store-wide lock. Callers that need a precondition check and a write to be
+//! atomic, or reads that see a consistent version, must coordinate above the
+//! store (the server holds a read/write lock per request).
 
 mod fs;
 
@@ -22,14 +24,24 @@ use std::time::SystemTime;
 use bolid_ldp::ResourcePath;
 use serde::{Deserialize, Serialize};
 
-/// Metadata kept for a document.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// What is known about a document.
+///
+/// Only the content type is stored in the sidecar. The entity tag, size and
+/// modification time come from the data file itself, so they always describe
+/// the bytes on disk, even after a crash between writing data and metadata.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocumentMeta {
     pub content_type: String,
     /// Strong entity tag, including quotes.
     pub etag: String,
     pub modified: SystemTime,
     pub size: u64,
+}
+
+/// The part of [`DocumentMeta`] kept in the sidecar file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct StoredDocumentMeta {
+    pub content_type: String,
 }
 
 /// Metadata kept for a container.

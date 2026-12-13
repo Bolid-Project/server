@@ -501,3 +501,71 @@ async fn cors_simple_request_exposes_headers_and_varies() {
             .any(|v| v.contains("Origin"))
     );
 }
+
+#[tokio::test]
+async fn cors_preflight_still_describes_the_resource() {
+    let pod = Pod::new().await;
+    let r = pod
+        .req(
+            Method::OPTIONS,
+            "/",
+            &[
+                ("origin", "https://app.example"),
+                ("access-control-request-method", "POST"),
+            ],
+            "",
+        )
+        .await;
+    assert!(r.headers().contains_key(header::ALLOW));
+    assert_eq!(r.headers()["accept-post"], "*/*");
+    assert!(!links(&r).is_empty());
+}
+
+#[tokio::test]
+async fn error_responses_carry_resource_headers() {
+    let pod = Pod::new().await;
+    for r in [
+        pod.get("/missing.txt").await,
+        pod.req(Method::DELETE, "/missing.txt", &[], "").await,
+    ] {
+        assert!(r.headers().contains_key(header::ALLOW), "{:?}", r.status());
+        assert!(links(&r).iter().any(|l| l.contains("rel=\"acl\"")));
+    }
+}
+
+#[tokio::test]
+async fn head_reports_document_length_without_body() {
+    let pod = Pod::new().await;
+    pod.put("/big.txt", "text/plain", &"x".repeat(1000)).await;
+    let r = pod.req(Method::HEAD, "/big.txt", &[], "").await;
+    assert_eq!(r.headers()[header::CONTENT_LENGTH], "1000");
+    assert!(text(r).await.is_empty());
+}
+
+#[tokio::test]
+async fn concurrent_posts_with_same_slug_get_distinct_names() {
+    let pod = Pod::new().await;
+    pod.req(Method::PUT, "/c/", &[("content-type", "text/turtle")], "")
+        .await;
+    let posts = (0..8).map(|i| {
+        let app = pod.app.clone();
+        tokio::spawn(async move {
+            let req = Request::post("/c/")
+                .header("content-type", "text/plain")
+                .header("slug", "same")
+                .body(Body::from(format!("body {i}")))
+                .unwrap();
+            app.oneshot(req).await.unwrap().headers()[header::LOCATION]
+                .to_str()
+                .unwrap()
+                .to_owned()
+        })
+    });
+    let mut locations = Vec::new();
+    for p in posts {
+        locations.push(p.await.unwrap());
+    }
+    locations.sort();
+    locations.dedup();
+    assert_eq!(locations.len(), 8, "{locations:?}");
+}

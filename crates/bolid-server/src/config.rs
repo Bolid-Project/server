@@ -178,7 +178,8 @@ impl Config {
         }
         // Pods served under a sub-path need path rewriting; not supported yet.
         let after_scheme = url.split_once("://").map_or("", |(_, rest)| rest);
-        if after_scheme.trim_end_matches('/').contains(['/', '?', '#']) {
+        let authority = after_scheme.strip_suffix('/').unwrap_or(after_scheme);
+        if authority.is_empty() || authority.contains(['/', '?', '#']) {
             return Err(ConfigError::BaseUrlPath(url.clone()));
         }
         Ok(())
@@ -231,6 +232,12 @@ mod tests {
     #[test]
     fn base_url_with_path_is_rejected() {
         let err = Config::load(&cli(&["--base-url", "https://pod.example/alice/"])).unwrap_err();
+        assert!(matches!(err, ConfigError::BaseUrlPath(_)));
+    }
+
+    #[test]
+    fn base_url_with_extra_slashes_is_rejected() {
+        let err = Config::load(&cli(&["--base-url", "https://pod.example//"])).unwrap_err();
         assert!(matches!(err, ConfigError::BaseUrlPath(_)));
     }
 

@@ -27,16 +27,35 @@ pub async fn handle(
         Ok(path) => path,
         Err(e) => return error(StatusCode::BAD_REQUEST, &format!("invalid path: {e}")),
     };
+    let lock = state.lock.clone();
     let result = match method {
-        Method::GET | Method::HEAD => get(&state, &method, &path, &headers).await,
-        Method::PUT => put(&state, &path, &headers, body).await,
-        Method::POST => post(&state, &path, &headers, body).await,
-        Method::DELETE => delete(&state, &path, &headers).await,
+        Method::GET | Method::HEAD => {
+            let _read = lock.read().await;
+            get(&state, &method, &path, &headers).await
+        }
+        Method::PUT => {
+            let _write = lock.write().await;
+            put(&state, &path, &headers, body).await
+        }
+        Method::POST => {
+            let _write = lock.write().await;
+            post(&state, &path, &headers, body).await
+        }
+        Method::DELETE => {
+            let _write = lock.write().await;
+            delete(&state, &path, &headers).await
+        }
         Method::OPTIONS => Ok(options(&state, &path)),
         Method::PATCH if content_type(&headers).is_none() => Ok(missing_content_type()),
         _ => Ok(method_not_allowed(&state, &path)),
     };
-    result.unwrap_or_else(|e| store_error(&e))
+    let mut response = result.unwrap_or_else(|e| store_error(&e));
+    // Handlers that describe another resource (POST's new member) set their
+    // own; everything else, errors included, describes the target.
+    if !response.headers().contains_key(header::ALLOW) {
+        add_resource_headers(response.headers_mut(), &state, &path);
+    }
+    response
 }
 
 async fn get(
@@ -49,36 +68,39 @@ async fn get(
     let Some(entry) = store.get(path).await? else {
         return Ok(error(StatusCode::NOT_FOUND, "not found"));
     };
-    let (content_type, etag, modified, body) = match entry {
-        Entry::Document(meta) => {
-            let Some(body) = store.read(path).await? else {
-                return Ok(error(StatusCode::NOT_FOUND, "not found"));
-            };
-            (meta.content_type, meta.etag, meta.modified, body)
-        }
+    // Preconditions are evaluated on metadata, so HEAD and 304/412 answers
+    // never read the body.
+    let (content_type, etag, modified, size, container_body) = match entry {
+        Entry::Document(meta) => (meta.content_type, meta.etag, meta.modified, meta.size, None),
         Entry::Container(meta) => {
             let turtle = container_turtle(state, path).await?;
             let etag = content_etag(turtle.as_bytes());
+            let size = turtle.len() as u64;
             (
                 format!("{TURTLE}; charset=utf-8"),
                 etag,
                 meta.modified,
-                Bytes::from(turtle),
+                size,
+                Some(Bytes::from(turtle)),
             )
         }
     };
 
     let mut response = match conditional::evaluate(method, request, Some(&etag)) {
         Precondition::Proceed => {
-            let len = body.len();
             let body = if *method == Method::HEAD {
                 Body::empty()
-            } else {
+            } else if let Some(body) = container_body {
                 Body::from(body)
+            } else {
+                match store.read(path).await? {
+                    Some(bytes) => Body::from(bytes),
+                    None => return Ok(error(StatusCode::NOT_FOUND, "not found")),
+                }
             };
             let mut r = (StatusCode::OK, body).into_response();
             set(r.headers_mut(), header::CONTENT_TYPE, &content_type);
-            set(r.headers_mut(), header::CONTENT_LENGTH, &len.to_string());
+            set(r.headers_mut(), header::CONTENT_LENGTH, &size.to_string());
             r
         }
         Precondition::NotModified => StatusCode::NOT_MODIFIED.into_response(),
