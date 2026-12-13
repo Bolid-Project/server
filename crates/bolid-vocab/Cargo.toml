@@ -1,0 +1,13 @@
+[package]
+name = "bolid-vocab"
+description = "IRI constants for the RDF vocabularies used by the Solid specifications"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+oxrdf.workspace = true
+
+[lints]
+workspace = true

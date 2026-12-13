@@ -1,0 +1,21 @@
+@prefix earl: <http://www.w3.org/ns/earl#> .
+@prefix doap: <http://usefulinc.com/ns/doap#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix solid-test: <https://github.com/solid/conformance-test-harness/vocab#> .
+
+# Test subject description for the Solid Conformance Test Harness.
+# Run the harness with --target=https://github.com/Bolid-Project/server#bolid
+
+<https://github.com/Bolid-Project/server#bolid>
+    a earl:Software, earl:TestSubject ;
+    doap:name "Bolid" ;
+    doap:release <https://github.com/Bolid-Project/server#bolid-release> ;
+    doap:homepage <https://github.com/Bolid-Project/server> ;
+    doap:description "A Solid pod server written in Rust."@en ;
+    doap:programming-language "Rust" ;
+    # ACP arrives in phase 7; WAC is the access control system until then.
+    solid-test:skip "acp" .
+
+<https://github.com/Bolid-Project/server#bolid-release>
+    doap:revision "0.1.0" .

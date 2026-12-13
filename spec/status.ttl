@@ -1,0 +1,13 @@
+# Implementation status of Solid spec requirements.
+#
+# Every requirement extracted into spec/requirements/ is `bolid:Planned` unless
+# listed here. Mark a requirement `bolid:Implemented` once its feature lands:
+# from then on, any failing harness test that references it breaks the build.
+# Use `bolid:NotApplicable` for requirements that don't apply to a server.
+#
+# Example:
+#   sopr:server-method-get bolid:status bolid:Implemented .
+
+@prefix bolid: <https://github.com/Bolid-Project/server/ns#> .
+@prefix sopr: <https://solidproject.org/TR/protocol#> .
+@prefix wac: <https://solidproject.org/TR/wac#> .

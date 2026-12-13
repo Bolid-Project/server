@@ -1,0 +1,203 @@
+//! Server configuration: defaults, overridden by a TOML file, overridden by
+//! command-line flags or `BOLID_*` environment variables.
+
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+use clap::{Parser, ValueEnum};
+use serde::Deserialize;
+
+/// Bolid, a Solid pod server.
+#[derive(Debug, Parser)]
+#[command(version, about)]
+pub struct Cli {
+    /// Path to a TOML configuration file.
+    #[arg(short, long, env = "BOLID_CONFIG")]
+    pub config: Option<PathBuf>,
+
+    /// Address and port to listen on, e.g. 127.0.0.1:3000.
+    #[arg(long, env = "BOLID_BIND")]
+    pub bind: Option<SocketAddr>,
+
+    /// Public base URL of the server, e.g. https://pod.example/.
+    #[arg(long, env = "BOLID_BASE_URL")]
+    pub base_url: Option<String>,
+
+    /// Log filter in `tracing` env-filter syntax, e.g. `info,bolid_server=debug`.
+    #[arg(long, env = "BOLID_LOG")]
+    pub log: Option<String>,
+
+    /// Log output format.
+    #[arg(long, env = "BOLID_LOG_FORMAT", value_enum)]
+    pub log_format: Option<LogFormat>,
+}
+
+/// How log lines are written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum LogFormat {
+    /// Human-readable lines.
+    #[default]
+    Pretty,
+    /// One JSON object per line.
+    Json,
+}
+
+/// Fully resolved configuration.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub server: ServerConfig,
+    pub log: LogConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ServerConfig {
+    /// Address and port to listen on.
+    pub bind: SocketAddr,
+    /// Public base URL. Always ends with `/` once loaded.
+    pub base_url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LogConfig {
+    pub filter: String,
+    pub format: LogFormat,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            bind: SocketAddr::from(([127, 0, 0, 1], 3000)),
+            base_url: "http://localhost:3000/".to_owned(),
+        }
+    }
+}
+
+impl Default for LogConfig {
+    fn default() -> Self {
+        Self {
+            filter: "info".to_owned(),
+            format: LogFormat::Pretty,
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("cannot read config file {path}: {source}")]
+    Read {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("invalid config file {path}: {source}")]
+    Parse {
+        path: PathBuf,
+        source: toml::de::Error,
+    },
+    #[error("base URL {0:?} must start with http:// or https://")]
+    BaseUrlScheme(String),
+}
+
+impl Config {
+    /// Builds the configuration from the command line, reading the config file it names.
+    pub fn load(cli: &Cli) -> Result<Self, ConfigError> {
+        let mut config = match &cli.config {
+            Some(path) => Self::from_file(path)?,
+            None => Self::default(),
+        };
+        if let Some(bind) = cli.bind {
+            config.server.bind = bind;
+        }
+        if let Some(base_url) = &cli.base_url {
+            config.server.base_url.clone_from(base_url);
+        }
+        if let Some(filter) = &cli.log {
+            config.log.filter.clone_from(filter);
+        }
+        if let Some(format) = cli.log_format {
+            config.log.format = format;
+        }
+        config.normalize()?;
+        Ok(config)
+    }
+
+    /// Parses a TOML string. Missing fields take their default values.
+    pub fn from_toml(text: &str) -> Result<Self, toml::de::Error> {
+        toml::from_str(text)
+    }
+
+    fn from_file(path: &Path) -> Result<Self, ConfigError> {
+        let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
+            path: path.to_owned(),
+            source,
+        })?;
+        Self::from_toml(&text).map_err(|source| ConfigError::Parse {
+            path: path.to_owned(),
+            source,
+        })
+    }
+
+    fn normalize(&mut self) -> Result<(), ConfigError> {
+        let url = &mut self.server.base_url;
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return Err(ConfigError::BaseUrlScheme(url.clone()));
+        }
+        if !url.ends_with('/') {
+            url.push('/');
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cli(args: &[&str]) -> Cli {
+        Cli::parse_from(std::iter::once("bolid").chain(args.iter().copied()))
+    }
+
+    #[test]
+    fn defaults_apply_without_file_or_flags() {
+        let config = Config::load(&cli(&[])).unwrap();
+        assert_eq!(config, Config::default());
+    }
+
+    #[test]
+    fn toml_fills_missing_fields_with_defaults() {
+        let config = Config::from_toml("[server]\nbind = \"0.0.0.0:8080\"\n").unwrap();
+        assert_eq!(config.server.bind.port(), 8080);
+        assert_eq!(config.server.base_url, ServerConfig::default().base_url);
+        assert_eq!(config.log, LogConfig::default());
+    }
+
+    #[test]
+    fn unknown_keys_are_rejected() {
+        assert!(Config::from_toml("[server]\nbnid = \"0.0.0.0:8080\"\n").is_err());
+    }
+
+    #[test]
+    fn flags_override_defaults_and_base_url_gets_trailing_slash() {
+        let config = Config::load(&cli(&[
+            "--bind",
+            "0.0.0.0:4000",
+            "--base-url",
+            "https://pod.example",
+            "--log-format",
+            "json",
+        ]))
+        .unwrap();
+        assert_eq!(config.server.bind.port(), 4000);
+        assert_eq!(config.server.base_url, "https://pod.example/");
+        assert_eq!(config.log.format, LogFormat::Json);
+    }
+
+    #[test]
+    fn base_url_must_be_http() {
+        let err = Config::load(&cli(&["--base-url", "ftp://pod.example/"])).unwrap_err();
+        assert!(matches!(err, ConfigError::BaseUrlScheme(_)));
+    }
+}

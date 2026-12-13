@@ -1,0 +1,4 @@
+@prefix bolid: <https://github.com/Bolid-Project/server/ns#> .
+@prefix sopr: <https://solidproject.org/TR/protocol#> .
+
+sopr:server-cors bolid:status bolid:Implemented .

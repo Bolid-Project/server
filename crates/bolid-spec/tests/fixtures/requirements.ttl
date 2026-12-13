@@ -1,0 +1,7 @@
+@prefix spec: <http://www.w3.org/ns/spec#> .
+@prefix sopr: <https://solidproject.org/TR/protocol#> .
+
+<https://solidproject.org/TR/protocol> spec:requirement sopr:server-cors, sopr:server-method-get, sopr:server-http .
+sopr:server-cors spec:requirementLevel spec:MUST .
+sopr:server-method-get spec:requirementLevel spec:MUST .
+sopr:server-http spec:requirementLevel spec:MUST .
