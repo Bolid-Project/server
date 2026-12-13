@@ -25,3 +25,6 @@ rustc-ice-*.txt
 
 # Conformance harness output
 /reports/
+
+# Coverage reports (cargo llvm-cov)
+/coverage/
