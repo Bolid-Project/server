@@ -59,7 +59,31 @@ pub struct Config {
     pub server: ServerConfig,
     pub storage: StorageConfig,
     pub access: AccessConfig,
+    pub notifications: NotificationsConfig,
     pub log: LogConfig,
+}
+
+/// Solid Notifications and Solid-PREP (with the `notifications` feature).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NotificationsConfig {
+    /// Longest life of a notification channel, in seconds.
+    pub max_channel_lifetime: u64,
+    /// How long a Solid-PREP response stays open, in seconds.
+    pub prep_lifetime: u64,
+    /// Let webhook and LDN channels deliver to `http:` URLs (default: only
+    /// `https:`). For tests and private networks.
+    pub allow_http_send_to: bool,
+}
+
+impl Default for NotificationsConfig {
+    fn default() -> Self {
+        Self {
+            max_channel_lifetime: 24 * 3600,
+            prep_lifetime: 3600,
+            allow_http_send_to: false,
+        }
+    }
 }
 
 /// Access control (Web Access Control).
@@ -267,6 +291,14 @@ mod tests {
     fn storage_root_flag_overrides_default() {
         let config = Config::load(&cli(&["--storage-root", "/srv/pod"])).unwrap();
         assert_eq!(config.storage.root, PathBuf::from("/srv/pod"));
+    }
+
+    #[test]
+    fn notification_settings_have_defaults() {
+        let config = Config::from_toml("[notifications]\nprep_lifetime = 60\n").unwrap();
+        assert_eq!(config.notifications.prep_lifetime, 60);
+        assert_eq!(config.notifications.max_channel_lifetime, 86_400);
+        assert!(!config.notifications.allow_http_send_to);
     }
 
     #[test]

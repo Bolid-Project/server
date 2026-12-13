@@ -4,8 +4,8 @@ A [Solid](https://solidproject.org/) pod server written in Rust.
 
 The goal is to cover every specification on [solidproject.org/TR](https://solidproject.org/TR/),
 delivered in phases, with the official conformance tests running on every commit.
-This is **phase 5**: LDP over the filesystem with RDF content negotiation,
-PATCH, Solid-OIDC authentication and Web Access Control. You can create, read, replace and delete
+This is **phase 6**: LDP over the filesystem with RDF content negotiation,
+PATCH, Solid-OIDC authentication, Web Access Control and notifications. You can create, read, replace and delete
 resources and containers. RDF documents (Turtle, JSON-LD, N-Triples, N-Quads,
 TriG, N3, RDF/XML) are checked for syntax on write, can be read back in any of
 those formats through `Accept`, and can be patched with N3 Patch or SPARQL
@@ -18,6 +18,16 @@ grant modes to agents, groups and agent classes, resources inherit
 writes a root ACL giving that WebID full control. Without a root ACL every
 request is refused.
 
+Clients can follow changes with the
+[Solid Notifications Protocol](https://solidproject.org/TR/notifications-protocol):
+`/.well-known/solid` (linked from every resource) lists one subscription
+service per channel type (WebSocket, Streaming HTTP, EventSource, Webhook and
+LDN), and subscribing needs Read on the topic. A GET with
+`Accept-Events: "prep"` gets a [Solid-PREP](https://solid.github.io/solid-prep/protocol/)
+response: the representation followed by notifications as they happen.
+Notifications live behind the `notifications` Cargo feature, on by default;
+channels are kept in memory and end when the server restarts.
+
 ## Layout
 
 | Path | What it is |
@@ -27,6 +37,7 @@ request is refused.
 | `crates/bolid-ldp` | Solid/LDP semantics: paths and slash rules, `Link` headers, preconditions, `Accept` negotiation, `Slug` |
 | `crates/bolid-auth` | Solid-OIDC authentication: DPoP-bound access tokens, DPoP proofs, WebID issuer checks |
 | `crates/bolid-wac` | Web Access Control: effective ACL, Authorization matching, access modes |
+| `crates/bolid-notifications` | Notification channels, subscription requests, the event hub and Solid-PREP framing |
 | `crates/bolid-patch` | N3 Patch and SPARQL Update applied to an RDF dataset |
 | `crates/bolid-rdf` | Parsing and serialization of every RDF format the Solid specs use |
 | `crates/bolid-storage` | Filesystem storage for resources and their metadata |

@@ -172,6 +172,7 @@ vocab!(
     /// Solid Notifications.
     notify, "http://www.w3.org/ns/solid/notifications#", {
         SUBSCRIPTION => "subscription",
+        CHANNEL => "channel",
         CHANNEL_TYPE => "channelType",
         WEB_SOCKET_CHANNEL_2023 => "WebSocketChannel2023",
         WEBHOOK_CHANNEL_2023 => "WebhookChannel2023",
