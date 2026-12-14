@@ -40,6 +40,21 @@ test *args:
 coverage:
     cargo llvm-cov --workspace --summary-only --fail-under-lines 80
 
+# Write bolid.toml from bolid.example.toml with the given owner (if missing), create the storage dir, start the server.
+bootstrap owner storage="data":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ ! -f bolid.toml ]; then
+        sed -e 's|^# owner = .*|owner = "{{owner}}"|' \
+            -e 's|^root = .*|root = "{{storage}}"|' \
+            bolid.example.toml > bolid.toml
+        echo "wrote bolid.toml (owner: {{owner}})"
+    else
+        echo "bolid.toml already exists, keeping it"
+    fi
+    mkdir -p "{{storage}}"
+    cargo run -p bolid-server -- --config bolid.toml
+
 # Run the server on http://localhost:3000/ for the given owner WebID.
 run owner storage="./data" *args:
     cargo run -p bolid-server -- --bind 127.0.0.1:3000 --base-url http://localhost:3000/ --storage-root {{storage}} --owner '{{owner}}' {{args}}

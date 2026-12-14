@@ -91,7 +91,8 @@ a Docker daemon on the host.
 
 Common commands are `just` recipes (run `just` to list them): `just check`
 runs formatting, clippy and the tests like CI, `just run '<WebID>'` starts a
-server, `just coverage` and `just conformance` run the CI's other jobs.
+server, `just bootstrap '<WebID>'` writes a local `bolid.toml` from
+`bolid.example.toml` and starts the server with it, `just coverage` and `just conformance` run the CI's other jobs.
 
 ## Running the server
 
