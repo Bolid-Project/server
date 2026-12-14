@@ -29,5 +29,11 @@ rustc-ice-*.txt
 # Default pod storage when running locally
 /data/
 
+# Local configuration written by `just bootstrap` (bolid.example.toml is the template)
+/bolid.toml
+
+# direnv cache
+.direnv/
+
 # Coverage reports (cargo llvm-cov)
 /coverage/

@@ -98,7 +98,8 @@ just coverage   # needs cargo-llvm-cov + llvm-tools-preview
 Run the server:
 
 ```sh
-just run '<your WebID>'   # http://localhost:3000/, storage in ./data
+just run '<your WebID>'         # http://localhost:3000/, storage in ./data
+just bootstrap '<your WebID>'   # writes bolid.toml from bolid.example.toml if missing, then runs with --config bolid.toml
 ```
 
 Config precedence: defaults, then the TOML file from `--config`, then flags or
