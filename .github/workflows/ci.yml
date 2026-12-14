@@ -30,6 +30,7 @@ jobs:
         run: |
           cargo clippy -p bolid-server --all-targets --no-default-features
           cargo clippy -p bolid-server --all-targets --no-default-features --features acp
+          cargo clippy -p bolid-server --all-targets --no-default-features --features shapetrees
       - run: cargo test --workspace
 
   coverage:

@@ -262,12 +262,28 @@ vocab!(
 
 vocab!(
     /// Shape Trees.
-    shape_trees, "http://www.w3.org/ns/shapetrees#", {
+    shape_trees, "https://w3id.org/shapetrees#", {
         SHAPE_TREE => "ShapeTree",
-        SHAPE_TREE_MANAGER => "ShapeTreeManager",
+        MANAGER => "Manager",
+        ASSIGNMENT => "Assignment",
         EXPECTS_TYPE => "expectsType",
         SHAPE => "shape",
         CONTAINS => "contains",
+        REFERENCES => "references",
+        REFERENCES_SHAPE_TREE => "referencesShapeTree",
+        VIA_SHAPE_PATH => "viaShapePath",
+        VIA_PREDICATE => "viaPredicate",
+        RESOURCE => "Resource",
+        CONTAINER => "Container",
+        NON_RDF_RESOURCE => "NonRDFResource",
+        HAS_ASSIGNMENT => "hasAssignment",
+        ASSIGNS => "assigns",
+        MANAGES => "manages",
+        MANAGED_BY => "managedBy",
+        HAS_ROOT_ASSIGNMENT => "hasRootAssignment",
+        FOCUS_NODE => "focusNode",
+        TARGET_SHAPE_TREE => "TargetShapeTree",
+        FOCUS_NODE_LINK => "FocusNode",
     }
 );
 

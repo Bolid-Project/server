@@ -11,13 +11,15 @@ name = "bolid"
 path = "src/main.rs"
 
 [features]
-default = ["notifications", "acp", "httpsig"]
+default = ["notifications", "acp", "httpsig", "shapetrees"]
 # Solid Notifications Protocol (all 2023 channel types) and Solid-PREP.
 notifications = ["dep:bolid-notifications", "dep:futures-util", "dep:reqwest", "dep:serde_json"]
 # Access Control Policy as an alternative to WAC (`[access] system = "acp"`).
 acp = ["dep:bolid-acp"]
 # HttpSig authentication (HTTP Message Signatures with keyid URLs).
 httpsig = ["dep:bolid-httpsig"]
+# Shape Trees: managers, planting and validation of managed resources.
+shapetrees = ["dep:bolid-shapetrees"]
 
 [dependencies]
 anyhow.workspace = true
@@ -31,6 +33,7 @@ futures-util = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 bolid-patch.workspace = true
+bolid-shapetrees = { workspace = true, optional = true }
 bolid-rdf.workspace = true
 bolid-storage.workspace = true
 bolid-vocab.workspace = true

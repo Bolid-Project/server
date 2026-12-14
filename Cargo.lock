@@ -311,6 +311,7 @@ dependencies = [
  "bolid-notifications",
  "bolid-patch",
  "bolid-rdf",
+ "bolid-shapetrees",
  "bolid-storage",
  "bolid-vocab",
  "bolid-wac",
@@ -332,6 +333,19 @@ dependencies = [
  "tower-http 0.7.1",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "bolid-shapetrees"
+version = "0.1.0"
+dependencies = [
+ "bolid-rdf",
+ "bolid-vocab",
+ "oxiri 0.3.1",
+ "oxrdf",
+ "oxttl",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]

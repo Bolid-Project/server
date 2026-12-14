@@ -25,6 +25,8 @@ use oxrdf::{Dataset, QuadRef};
 use crate::AppState;
 use crate::changes::{self, Change};
 use crate::config::AccessSystem;
+#[cfg(feature = "shapetrees")]
+use crate::shapetrees;
 use crate::wac::{default_graph, requester};
 
 pub async fn handle(
@@ -356,7 +358,13 @@ async fn put(
                 "container representations in the request body are not supported yet",
             ));
         }
+        #[cfg(feature = "shapetrees")]
+        let pending =
+            shapetrees::before_write(state, path, shapetrees::New::Container, request, false)
+                .await?;
         store.create_container(path).await?;
+        #[cfg(feature = "shapetrees")]
+        pending.apply(state).await?;
         changes::publish(state, &Method::PUT, Change::Created, path, None);
         let mut r = StatusCode::CREATED.into_response();
         set(
@@ -385,7 +393,18 @@ async fn put(
             return Ok(r);
         }
     }
+    #[cfg(feature = "shapetrees")]
+    let pending = shapetrees::before_write(
+        state,
+        path,
+        shapetrees::New::document(&content_type, &body, &path.to_iri(&state.base_url)),
+        request,
+        current.is_some(),
+    )
+    .await?;
     let (outcome, meta) = store.put_document(path, &content_type, body).await?;
+    #[cfg(feature = "shapetrees")]
+    pending.apply(state).await?;
     changes::publish(
         state,
         &Method::PUT,
@@ -448,13 +467,30 @@ async fn post(
                 "container representations in the request body are not supported yet",
             ));
         }
+        #[cfg(feature = "shapetrees")]
+        let pending =
+            shapetrees::before_write(state, &target, shapetrees::New::Container, request, false)
+                .await?;
         store.create_container(&target).await?;
+        #[cfg(feature = "shapetrees")]
+        pending.apply(state).await?;
         changes::publish(state, &Method::POST, Change::Created, &target, None);
     } else {
         if let Some(r) = check_rdf(&content_type, &body, &target.to_iri(&state.base_url)) {
             return Ok(r);
         }
+        #[cfg(feature = "shapetrees")]
+        let pending = shapetrees::before_write(
+            state,
+            &target,
+            shapetrees::New::document(&content_type, &body, &target.to_iri(&state.base_url)),
+            request,
+            false,
+        )
+        .await?;
         let (_, meta) = store.put_document(&target, &content_type, body).await?;
+        #[cfg(feature = "shapetrees")]
+        pending.apply(state).await?;
         changes::publish(
             state,
             &Method::POST,
@@ -559,12 +595,23 @@ async fn patch(
             return Ok(r);
         }
     }
+    #[cfg(feature = "shapetrees")]
+    let pending = shapetrees::before_write(
+        state,
+        path,
+        shapetrees::New::graph(default_graph(&document)),
+        request,
+        current.is_some(),
+    )
+    .await?;
     let bytes =
         bolid_rdf::serialize(&document, format).map_err(|e| Failure::Rdf(path.to_string(), e))?;
     let (outcome, meta) = state
         .store
         .put_document(path, &stored_type, Bytes::from(bytes))
         .await?;
+    #[cfg(feature = "shapetrees")]
+    pending.apply(state).await?;
     changes::publish(
         state,
         &Method::PATCH,
@@ -635,8 +682,12 @@ async fn delete(
     if let Some(r) = check_preconditions(&Method::DELETE, request, current.as_deref()) {
         return Ok(r);
     }
+    #[cfg(feature = "shapetrees")]
+    let pending = shapetrees::before_delete(state, path).await?;
     Ok(match state.store.delete(path).await? {
         DeleteOutcome::Deleted => {
+            #[cfg(feature = "shapetrees")]
+            pending.apply(state).await?;
             changes::publish(state, &Method::DELETE, Change::Deleted, path, None);
             StatusCode::NO_CONTENT.into_response()
         }
@@ -702,6 +753,12 @@ fn add_resource_headers(h: &mut HeaderMap, state: &AppState, path: &ResourcePath
     if let Ok(v) = HeaderValue::from_str(&crate::notify::storage_description_link(&state.base_url))
     {
         h.append(header::LINK, v);
+    }
+    #[cfg(feature = "shapetrees")]
+    for link in shapetrees::links(&state.base_url, path) {
+        if let Ok(v) = HeaderValue::from_str(&link) {
+            h.append(header::LINK, v);
+        }
     }
     if path.auxiliary_kind() == Some(AuxiliaryKind::Acl) {
         for link in acl_resource_links(state) {
@@ -778,7 +835,7 @@ async fn container_document(state: &AppState, path: &ResourcePath) -> Result<Doc
     generated_container_document(&state.store, &state.base_url, path).await
 }
 
-async fn generated_container_document(
+pub(crate) async fn generated_container_document(
     store: &FsStore,
     base_url: &str,
     path: &ResourcePath,
@@ -922,7 +979,7 @@ fn missing_content_type() -> Response {
 
 /// Why a handler could not answer normally.
 #[derive(Debug, thiserror::Error)]
-enum Failure {
+pub(crate) enum Failure {
     #[error(transparent)]
     Store(#[from] StoreError),
     /// A stored document could not be converted to the negotiated format.
@@ -936,6 +993,10 @@ enum Failure {
     /// An anonymous caller lacks the access modes needed; carries the realm.
     #[error("authentication required")]
     Unauthenticated(String),
+    /// The request is refused with this status and explanation.
+    #[cfg_attr(not(feature = "shapetrees"), allow(dead_code))]
+    #[error("{1}")]
+    Rejected(StatusCode, String),
 }
 
 impl IntoResponse for Failure {
@@ -945,6 +1006,7 @@ impl IntoResponse for Failure {
             Failure::Store(StoreError::NameTooLong(msg)) => error(StatusCode::URI_TOO_LONG, &msg),
             Failure::Forbidden => error(StatusCode::FORBIDDEN, "access denied"),
             Failure::Unauthenticated(realm) => crate::auth::challenge(&realm, None),
+            Failure::Rejected(status, message) => error(status, &message),
             other => {
                 tracing::error!(error = %other, "request failed");
                 error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")

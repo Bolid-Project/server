@@ -1,0 +1,21 @@
+[package]
+name = "bolid-shapetrees"
+description = "Shape Trees: shape tree and manager documents, a ShExC subset validator, and the validation algorithms"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+bolid-rdf.workspace = true
+bolid-vocab.workspace = true
+oxiri.workspace = true
+oxrdf.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+oxttl.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

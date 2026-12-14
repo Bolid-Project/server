@@ -4,9 +4,9 @@ A [Solid](https://solidproject.org/) pod server written in Rust.
 
 The goal is to cover every specification on [solidproject.org/TR](https://solidproject.org/TR/),
 delivered in phases, with the official conformance tests running on every commit.
-This is **phase 7**: LDP over the filesystem with RDF content negotiation,
+This is **phase 8**: LDP over the filesystem with RDF content negotiation,
 PATCH, Solid-OIDC and HttpSig authentication, Web Access Control or Access
-Control Policy, and notifications. You can create, read, replace and delete
+Control Policy, notifications and Shape Trees. You can create, read, replace and delete
 resources and containers. RDF documents (Turtle, JSON-LD, N-Triples, N-Quads,
 TriG, N3, RDF/XML) are checked for syntax on write, can be read back in any of
 those formats through `Accept`, and can be patched with N3 Patch or SPARQL
@@ -36,6 +36,19 @@ response: the representation followed by notifications as they happen.
 Notifications live behind the `notifications` Cargo feature, on by default;
 channels are kept in memory and end when the server restarts.
 
+[Shape Trees](https://shapetrees.org/TR/specification/) (feature
+`shapetrees`, on by default) constrain a hierarchy of resources: every
+resource links (`rel="https://w3id.org/shapetrees#managedBy"`) to its
+`.shapetree` manager, and writing a root assignment there plants a shape tree
+on the resource and its members. From then on new members must match a shape
+tree the container's tree `st:contains` (expected type, label and ShEx shape),
+and updates must keep matching, or the server answers 422. The ShEx support
+covers the common ShExC subset (triple constraints, cardinalities, value sets,
+node kinds, datatypes, `CLOSED`/`EXTRA`, shape references); schemas using
+anything else are refused. This is the server side of
+[SAI](https://solidproject.org/TR/sai), whose Authorization Agent runs
+elsewhere.
+
 ## Layout
 
 | Path | What it is |
@@ -46,6 +59,7 @@ channels are kept in memory and end when the server restarts.
 | `crates/bolid-auth` | Solid-OIDC authentication: DPoP-bound access tokens, DPoP proofs, WebID issuer checks |
 | `crates/bolid-acp` | Access Control Policy: effective policies, matchers, granted modes |
 | `crates/bolid-httpsig` | HttpSig authentication: HTTP Message Signatures with `keyid` URLs |
+| `crates/bolid-shapetrees` | Shape Trees: shape tree documents, managers, a ShExC subset and the validation algorithms |
 | `crates/bolid-wac` | Web Access Control: effective ACL, Authorization matching, access modes |
 | `crates/bolid-notifications` | Notification channels, subscription requests, the event hub and Solid-PREP framing |
 | `crates/bolid-patch` | N3 Patch and SPARQL Update applied to an RDF dataset |

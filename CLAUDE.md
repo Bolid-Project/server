@@ -44,14 +44,15 @@ Phases 6 to 9 each land as a separate crate behind a Cargo feature.
 
 | Path | What it is |
 | --- | --- |
-| `crates/bolid-server` | The `bolid` binary: axum app (`lib.rs`), LDP handlers (`ldp.rs`), authorization dispatch between WAC and ACP (`access.rs`), CORS middleware (`cors.rs`), config (`config.rs`), entry point (`main.rs`), change events (`changes.rs`), notification endpoints and Solid-PREP (`notify.rs`, feature `notifications`), HTTP tests in `tests/` |
+| `crates/bolid-server` | The `bolid` binary: axum app (`lib.rs`), LDP handlers (`ldp.rs`), authorization dispatch between WAC and ACP (`access.rs`), CORS middleware (`cors.rs`), config (`config.rs`), entry point (`main.rs`), change events (`changes.rs`), notification endpoints and Solid-PREP (`notify.rs`, feature `notifications`), shape tree managers and validation (`shapetrees.rs`, feature `shapetrees`), HTTP tests in `tests/` |
 | `crates/bolid-vocab` | IRI constants (`NamedNodeRef`) for the RDF vocabularies the specs use, declared with the `vocab!` macro |
-| `crates/bolid-ldp` | Solid/LDP semantics independent of HTTP framework and storage: `ResourcePath` (slash semantics, auxiliary `.acl`/`.meta` paths), `Link`/`Allow` headers, conditional requests, `Accept` negotiation (`accept::choose`), `Slug` sanitising, container triples |
+| `crates/bolid-ldp` | Solid/LDP semantics independent of HTTP framework and storage: `ResourcePath` (slash semantics, auxiliary `.acl`/`.meta`/`.shapetree` paths), `Link`/`Allow` headers, conditional requests, `Accept` negotiation (`accept::choose`), `Slug` sanitising, container triples |
 | `crates/bolid-rdf` | `Format` (the seven RDF syntaxes, strict media-type mapping) and `parse`/`serialize` of a `Document` (quads + prefixes) via `oxrdfio`. JSON-LD remote contexts are never fetched |
 | `crates/bolid-auth` | `Authenticator::authenticate` turns `Authorization: DPoP` + `DPoP` headers into `Credentials` (`Anonymous` or `Agent { webid, client_id, issuer }`). Verifies the token (issuer keys via OpenID discovery, `aud` solid, `exp`, `cnf.jkt`, `webid`), the DPoP proof (key thumbprint, `htm`, `htu`, `iat` window, `ath` when present, `jti` replay) and the WebID's `solid:oidcIssuer`. Fetches go through the `Fetch` trait: `HttpFetch` allows https, or http on loopback only. Feature `testing` has a fake provider (`TestIdp`, `StubFetch`) |
 | `crates/bolid-wac` | `Wac::access(path, Requester)` returns the modes granted to the requester and to the public (`Access`, rendered as `WAC-Allow`). Finds the effective ACL (own `.acl`, else nearest ancestor's `acl:default`), matches `acl:agent`/`agentClass`/local `agentGroup`, `acl:ClientCondition`/`IssuerCondition`, and `acl:origin` in strict mode only. ACL resources need Control on their subject. Reads documents through the `AclStore` trait; `owner_acl` and `grants_control` serve the root ACL |
 | `crates/bolid-acp` | Access Control Policy (feature `acp`): `Acp::access(path, Requester)` gathers the effective Policies (own ACR's `acp:accessControl`, ancestors' `acp:memberAccessControl`), evaluates `allOf`/`anyOf`/`noneOf` Matchers on agent, client and issuer (`PublicAgent`, `AuthenticatedAgent`, `OwnerAgent`, ...; `acp:vc` never matches) and returns WAC's `Access`. `owner_acr` and `grants_control` serve the root ACR |
 | `crates/bolid-httpsig` | HttpSig authentication (feature `httpsig`): `HttpSig::verify` checks an RFC 9421 signature named by `Authorization: HttpSig proof=<label>` (must cover `@method`, the target URI and `authorization`; `created` at most 5 min old), fetches the `keyid` URL (JSON `publicKeyJwk` + `controller`, or RDF `sec:` terms) and requires the controller WebID's profile to vouch for the key. Feature `testing` has `TestKey` |
+| `crates/bolid-shapetrees` | Shape Trees (feature `shapetrees`): `ShapeTree::from_graph`, `Manager`/`Assignment` (read from a graph, written as Turtle), `Resolver` (loads trees and ShEx through the `Documents` trait; `validate`, `validate_contained`) and `shex`, a ShExC subset (`Schema::parse`, `conforms`) that refuses what it does not support |
 | `crates/bolid-patch` | `Patch::parse` (by media type: `text/n3`, `application/sparql-update`), `Patch::effects` (reads/inserts/deletes, for WAC) and `Patch::apply` to an `oxrdf::Dataset`. `PatchError` maps to 415/400/422/409. N3 Patch `where` is evaluated as a SPARQL BGP with `spareval`; SPARQL LOAD/CLEAR/CREATE/DROP are refused (422) |
 | `crates/bolid-notifications` | Solid Notifications and Solid-PREP independent of HTTP: `ChannelType` (the five 2023 channel types), `SubscriptionRequest::parse` (415/422 rules), `Event` (Activity Streams messages), the `Notifications` hub (`publish`, `subscribe`, `stream`, `remove`; channels in memory, push channels delivered by a task), and `prep` (Accept-Events negotiation, multipart framing). Reads topics through the `Topics` trait (WAC Read, current ETag) and pushes through `Deliver` |
 | `crates/bolid-storage` | `FsStore`: containers are directories, documents are files; names are percent-encoded and metadata sits in `!meta` sidecars (`!` never appears in an encoded name); atomic writes |
@@ -79,6 +80,7 @@ cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy -p bolid-server --all-targets --no-default-features -- -D warnings
 cargo clippy -p bolid-server --all-targets --no-default-features --features acp -- -D warnings
+cargo clippy -p bolid-server --all-targets --no-default-features --features shapetrees -- -D warnings
 cargo test --workspace
 ```
 
@@ -178,6 +180,19 @@ spec/update-requirements.sh target/debug/bolid-spec
   need WAC Read on the topic. GET/HEAD responses advertise
   `Accept-Events: "prep"`; a GET asking for it streams `multipart/mixed`.
   Build with `--no-default-features` to check the server without it.
+
+- **Shape Trees** (feature `shapetrees`, default on): a resource's manager
+  is its `.shapetree` auxiliary resource (`AuxiliaryKind::ShapeTree`, same
+  access as its subject), linked with `st:managedBy`/`st:manages`. Handlers
+  call `shapetrees::before_write` (or `before_delete`) before touching the
+  store and apply the returned `Pending` manager changes after it. Writing a
+  manager plants added root assignments (validating the resource and its
+  members recursively) and unplants removed ones; assignments planted from
+  a parent cannot be edited or deleted on the member. Creating in a managed
+  container runs Validate Contained Resource with the `TargetShapeTree` and
+  `FocusNode` request links; failures are 422, and implicit intermediate
+  containers under a managed one are refused. Shape trees and schemas of
+  this pod are read from the store, others through `Fetch`.
 
 ### When a feature lands
 

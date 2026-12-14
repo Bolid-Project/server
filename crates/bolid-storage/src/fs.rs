@@ -270,10 +270,7 @@ impl FsStore {
             }
             remove_if_exists(&file).await?;
             remove_if_exists(&self.document_meta_file(path)).await?;
-            for kind in [
-                bolid_ldp::AuxiliaryKind::Acl,
-                bolid_ldp::AuxiliaryKind::Description,
-            ] {
+            for kind in bolid_ldp::AuxiliaryKind::ALL {
                 // `x.acl/` could be a container; only a document is auxiliary.
                 if let Some(aux) = path.auxiliary(kind) {
                     if is_file(&self.data_path(&aux)).await? {
