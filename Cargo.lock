@@ -235,6 +235,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bolid-did"
+version = "0.1.0"
+dependencies = [
+ "bolid-rdf",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "bolid-httpsig"
 version = "0.1.0"
 dependencies = [
@@ -306,6 +315,7 @@ dependencies = [
  "axum",
  "bolid-acp",
  "bolid-auth",
+ "bolid-did",
  "bolid-httpsig",
  "bolid-ldp",
  "bolid-notifications",

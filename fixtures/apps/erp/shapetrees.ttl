@@ -1,0 +1,35 @@
+# Shape trees for a Solid Goods/Services Provider (GSP) of Solid ERP
+# (https://solid.github.io/erp/): the `index` document describing the
+# dfc-b:Enterprise, an optional `index-private`, and the four containers.
+@prefix st: <https://w3id.org/shapetrees#>.
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#>.
+
+<#gsp> a st:ShapeTree;
+    st:expectsType st:Container;
+    st:contains <#index>, <#indexPrivate>, <#suppliedProducts>, <#catalogs>,
+        <#thirdParties>, <#orders>.
+
+<#index> a st:ShapeTree;
+    st:expectsType st:Resource;
+    rdfs:label "index";
+    st:shape <erp.shex#Enterprise>.
+
+<#indexPrivate> a st:ShapeTree;
+    st:expectsType st:Resource;
+    rdfs:label "index-private".
+
+<#suppliedProducts> a st:ShapeTree;
+    st:expectsType st:Container;
+    rdfs:label "supplied-products".
+
+<#catalogs> a st:ShapeTree;
+    st:expectsType st:Container;
+    rdfs:label "catalogs".
+
+<#thirdParties> a st:ShapeTree;
+    st:expectsType st:Container;
+    rdfs:label "third-parties".
+
+<#orders> a st:ShapeTree;
+    st:expectsType st:Container;
+    rdfs:label "orders".

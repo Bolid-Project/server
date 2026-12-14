@@ -148,10 +148,41 @@ impl Document {
 /// rejected rather than making the server issue requests on a client's
 /// behalf.
 pub fn parse(bytes: &[u8], format: Format, base_iri: &str) -> Result<Document, RdfError> {
+    parse_with_contexts(bytes, format, base_iri, &[])
+}
+
+/// Like [`parse`], with JSON-LD contexts known in advance: `contexts` maps
+/// context URLs to their JSON-LD documents. Other remote contexts are still
+/// refused.
+pub fn parse_with_contexts(
+    bytes: &[u8],
+    format: Format,
+    base_iri: &str,
+    contexts: &[(&str, &str)],
+) -> Result<Document, RdfError> {
     let parser = RdfParser::from_format(format.oxrdfio())
         .with_base_iri(base_iri)
         .map_err(|_| RdfError::BaseIri(base_iri.to_owned()))?;
     let mut parser = parser.for_slice(bytes);
+    if !contexts.is_empty() {
+        let contexts: Vec<(String, String)> = contexts
+            .iter()
+            .map(|(url, doc)| ((*url).to_owned(), (*doc).to_owned()))
+            .collect();
+        parser = parser.with_document_loader(move |url| {
+            let (url, document) = contexts
+                .iter()
+                .find(|(known, _)| *known == url)
+                .ok_or_else(|| format!("remote JSON-LD contexts are not fetched: {url}"))?;
+            Ok(oxrdfio::LoadedDocument {
+                url: url.clone(),
+                content: document.as_bytes().to_vec(),
+                format: RdfFormat::JsonLd {
+                    profile: JsonLdProfileSet::empty(),
+                },
+            })
+        });
+    }
     let mut quads = Vec::new();
     for quad in parser.by_ref() {
         quads.push(quad.map_err(|e| RdfError::Syntax {
@@ -276,6 +307,19 @@ mod tests {
             parse(b"", Format::Turtle, "not an iri"),
             Err(RdfError::BaseIri(_))
         ));
+    }
+
+    #[test]
+    fn known_contexts_are_used() {
+        let json = br#"{"@context": "https://example.org/ctx", "@id": "x", "name": "y"}"#;
+        let contexts = [(
+            "https://example.org/ctx",
+            r#"{"@context": {"name": "http://schema.org/name"}}"#,
+        )];
+        let doc = parse_with_contexts(json, Format::JsonLd, BASE, &contexts).unwrap();
+        assert_eq!(doc.quads.len(), 1);
+        let other = br#"{"@context": "https://example.org/other", "@id": "x", "name": "y"}"#;
+        assert!(parse_with_contexts(other, Format::JsonLd, BASE, &contexts).is_err());
     }
 
     #[test]
