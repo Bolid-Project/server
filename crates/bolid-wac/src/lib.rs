@@ -496,5 +496,22 @@ pub fn owner_acl(owner: &str) -> Option<String> {
     ))
 }
 
+/// A Turtle ACL document for the single document `resource` giving `owner`
+/// Read, Write and Control and everyone (`foaf:Agent`) Read, as used for a
+/// WebID profile or a public Type Index. `None` if either is not an IRI.
+pub fn public_read_acl(owner: &str, resource: &str) -> Option<String> {
+    let owner = NamedNode::new(owner).ok()?;
+    let resource = NamedNode::new(resource).ok()?;
+    Some(format!(
+        "@prefix acl: <{}>.\n@prefix foaf: <{}>.\n\n\
+         <#owner>\n    a acl:Authorization;\n    acl:agent {owner};\n    \
+         acl:accessTo {resource};\n    acl:mode acl:Read, acl:Write, acl:Control.\n\n\
+         <#public>\n    a acl:Authorization;\n    acl:agentClass foaf:Agent;\n    \
+         acl:accessTo {resource};\n    acl:mode acl:Read.\n",
+        acl::NS,
+        foaf::NS
+    ))
+}
+
 #[cfg(test)]
 mod tests;

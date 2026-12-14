@@ -21,6 +21,12 @@ system = "wac"
 # WebID that gets Read, Write and Control on the whole pod. Used once, at
 # startup, to write the root ACL if the pod has none (--owner, BOLID_OWNER).
 # owner = "https://you.example/profile/card#me"
+# Solid-OIDC issuer the owner signs in with (--owner-issuer, BOLID_OWNER_ISSUER).
+# When the owner's WebID is on this pod (e.g. "https://pod.example/profile/card#me")
+# and its profile document is missing at startup, the server writes the profile
+# (with this issuer as solid:oidcIssuer), /settings/prefs.ttl and the public and
+# private Type Indexes. Existing documents are never overwritten.
+# owner_issuer = "https://login.example/"
 # Enforce WAC's Web Origin Authorization (acl:origin) for browser requests.
 # Off by default: it locks out every app whose origin no ACL lists.
 strict_origin = false

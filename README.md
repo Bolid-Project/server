@@ -19,6 +19,15 @@ grant modes to agents, groups and agent classes, resources inherit
 writes a root ACL giving that WebID full control. Without a root ACL every
 request is refused.
 
+The owner's WebID can live on the pod itself. With `--owner
+'<base URL>profile/card#me' --owner-issuer <your Solid-OIDC issuer>`, the
+first start writes a public [WebID profile](https://solidproject.org/TR/webid-profile)
+at `/profile/card` (naming the issuer, the storage, the public Type Index and
+the preferences file) and the [Type Indexes](https://solidproject.org/TR/type-indexes)
+under `/settings/`: `publicTypeIndex.ttl` readable by anyone,
+`privateTypeIndex.ttl` and `prefs.ttl` for the owner only. Documents that
+already exist are left alone.
+
 Instead of WAC, a pod can use [Access Control Policy](https://solidproject.org/TR/acp)
 (`--access-system acp`, feature `acp`): its `.acl` resources are then Access
 Control Resources, and `--owner` writes a root ACR. Agents can also sign

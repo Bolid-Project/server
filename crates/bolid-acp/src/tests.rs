@@ -324,3 +324,26 @@ fn control_must_stay_granted() {
         root
     ));
 }
+
+#[tokio::test]
+async fn public_read_acr_lets_everyone_read_one_document() {
+    let card = format!("{BASE}profile/card");
+    let mut docs = Docs::default();
+    docs.0.insert(p("/.acl"), owner_acr(ALICE).unwrap());
+    docs.0.insert(
+        p("/profile/card.acl"),
+        public_read_acr(ALICE, &card).unwrap(),
+    );
+    assert_eq!(
+        access(&docs, "/profile/card", anonymous()).await,
+        Modes::READ
+    );
+    assert_eq!(access(&docs, "/profile/card", bob()).await, Modes::READ);
+    assert_eq!(
+        access(&docs, "/profile/card", alice()).await,
+        Modes::READ | Modes::WRITE | Modes::CONTROL
+    );
+    assert_eq!(access(&docs, "/profile/other", bob()).await, Modes::NONE);
+    assert!(public_read_acr("not an iri", &card).is_none());
+    assert!(public_read_acr(ALICE, "card").is_none());
+}

@@ -109,6 +109,7 @@ vocab!(
         STORAGE => "Storage",
         STORAGE_PROP => "storage",
         PREFERENCES_FILE => "preferencesFile",
+        CONFIGURATION_FILE => "ConfigurationFile",
     }
 );
 
@@ -210,7 +211,9 @@ vocab!(
     foaf, "http://xmlns.com/foaf/0.1/", {
         AGENT => "Agent",
         PERSON => "Person",
+        PERSONAL_PROFILE_DOCUMENT => "PersonalProfileDocument",
         NAME => "name",
+        MAKER => "maker",
         PRIMARY_TOPIC => "primaryTopic",
         IS_PRIMARY_TOPIC_OF => "isPrimaryTopicOf",
     }

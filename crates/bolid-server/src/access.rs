@@ -81,4 +81,16 @@ impl Authorizer {
             AccessSystem::Acp => None,
         }
     }
+
+    /// The ACL (or ACR) of the single document `resource` letting everyone
+    /// read it and `owner` control it, as Turtle.
+    pub fn public_read_document(&self, owner: &str, resource: &str) -> Option<String> {
+        match self.system {
+            AccessSystem::Wac => bolid_wac::public_read_acl(owner, resource),
+            #[cfg(feature = "acp")]
+            AccessSystem::Acp => bolid_acp::public_read_acr(owner, resource),
+            #[cfg(not(feature = "acp"))]
+            AccessSystem::Acp => None,
+        }
+    }
 }

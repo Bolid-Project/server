@@ -389,5 +389,28 @@ pub fn owner_acr(owner: &str) -> Option<String> {
     ))
 }
 
+/// A Turtle ACR for the single document `resource` giving `owner` Read,
+/// Write and Control and everyone (`acp:PublicAgent`) Read, as used for a
+/// WebID profile or a public Type Index. `None` if either is not an IRI.
+pub fn public_read_acr(owner: &str, resource: &str) -> Option<String> {
+    let owner = NamedNode::new(owner).ok()?;
+    let resource = NamedNode::new(resource).ok()?;
+    Some(format!(
+        "@prefix acp: <{}>.\n@prefix acl: <{}>.\n\n\
+         <#acr>\n    a acp:AccessControlResource;\n    acp:resource {resource};\n    \
+         acp:accessControl <#owner>, <#public>.\n\n\
+         <#owner>\n    a acp:AccessControl;\n    acp:apply <#ownerPolicy>.\n\n\
+         <#ownerPolicy>\n    a acp:Policy;\n    acp:allow acl:Read, acl:Write, acl:Control;\n    \
+         acp:allOf <#ownerMatcher>.\n\n\
+         <#ownerMatcher>\n    a acp:Matcher;\n    acp:agent {owner}.\n\n\
+         <#public>\n    a acp:AccessControl;\n    acp:apply <#publicPolicy>.\n\n\
+         <#publicPolicy>\n    a acp:Policy;\n    acp:allow acl:Read;\n    \
+         acp:allOf <#publicMatcher>.\n\n\
+         <#publicMatcher>\n    a acp:Matcher;\n    acp:agent acp:PublicAgent.\n",
+        acp::NS,
+        acl::NS
+    ))
+}
+
 #[cfg(test)]
 mod tests;
