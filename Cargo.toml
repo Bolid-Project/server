@@ -50,6 +50,7 @@ bolid-ldp = { path = "crates/bolid-ldp" }
 bolid-notifications = { path = "crates/bolid-notifications" }
 bolid-patch = { path = "crates/bolid-patch" }
 bolid-rdf = { path = "crates/bolid-rdf" }
+bolid-shapetrees = { path = "crates/bolid-shapetrees" }
 bolid-storage = { path = "crates/bolid-storage" }
 bolid-vocab = { path = "crates/bolid-vocab" }
 bolid-wac = { path = "crates/bolid-wac" }

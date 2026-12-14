@@ -116,3 +116,10 @@ ldnc:notification-receiver-notification-message-data-model bolid:status bolid:No
 # machine-readable requirements yet, and the CTH runs its access control
 # suite against WAC only; crates/bolid-acp, crates/bolid-httpsig and the
 # `acp`/`httpsig` modules of crates/bolid-server/tests/http.rs cover them.
+
+# Phase 8: Shape Trees (feature `shapetrees`): managers, planting,
+# unplanting and validation of managed resources. Neither Shape Trees nor
+# SAI publishes machine-readable requirements, and the CTH has no suite for
+# them; crates/bolid-shapetrees and crates/bolid-server/tests/shapetrees.rs
+# cover them. SAI's server side is Shape Trees plus WAC/ACP; its
+# Authorization Agent is a separate service and out of scope for a pod.
