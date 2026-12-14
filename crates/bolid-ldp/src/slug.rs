@@ -1,6 +1,6 @@
 //! Turning a client's `Slug` header into a safe resource name.
 
-use crate::path::{ACL_SUFFIX, META_SUFFIX};
+use crate::path::AuxiliaryKind;
 
 const MAX_LEN: usize = 128;
 
@@ -28,7 +28,7 @@ pub fn sanitize(slug: &str) -> Option<String> {
         return None;
     }
     let mut out = out.to_owned();
-    if out.ends_with(ACL_SUFFIX) || out.ends_with(META_SUFFIX) {
+    if AuxiliaryKind::ALL.iter().any(|k| out.ends_with(k.suffix())) {
         out.push('-');
     }
     Some(out)

@@ -13,6 +13,8 @@ mod cors;
 mod ldp;
 #[cfg(feature = "notifications")]
 mod notify;
+#[cfg(feature = "shapetrees")]
+mod shapetrees;
 mod wac;
 
 use std::sync::Arc;
@@ -47,6 +49,9 @@ pub struct AppState {
     pub notifications: Arc<bolid_notifications::Notifications>,
     #[cfg(feature = "notifications")]
     pub notifications_config: config::NotificationsConfig,
+    /// Loads remote shape trees and schemas.
+    #[cfg(feature = "shapetrees")]
+    pub(crate) shapetrees: Arc<shapetrees::ShapeTrees>,
 }
 
 /// Builds the HTTP application on top of an opened store, authenticating
@@ -60,6 +65,8 @@ pub fn app(config: &Config, store: Arc<FsStore>) -> Router {
 /// WebID profiles, HttpSig keys) through `fetch` (tests serve fixtures).
 pub fn app_with_fetch(config: &Config, store: Arc<FsStore>, fetch: Arc<dyn Fetch>) -> Router {
     let auth = Arc::new(Authenticator::new(fetch.clone(), Settings::default()));
+    #[cfg(feature = "shapetrees")]
+    let shapetrees = Arc::new(shapetrees::ShapeTrees::new(fetch.clone()));
     #[cfg(not(feature = "httpsig"))]
     let _ = fetch;
     let access = Arc::new(access::Authorizer::new(&config.access));
@@ -79,6 +86,8 @@ pub fn app_with_fetch(config: &Config, store: Arc<FsStore>, fetch: Arc<dyn Fetch
         ),
         #[cfg(feature = "notifications")]
         notifications_config: config.notifications.clone(),
+        #[cfg(feature = "shapetrees")]
+        shapetrees,
         store,
         lock: Arc::default(),
         auth,

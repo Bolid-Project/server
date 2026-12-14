@@ -42,23 +42,31 @@ pub const ACCEPT_POST: &str = "*/*";
 /// Parses `Link` request headers and reports whether one declares
 /// `rel="type"` with the given target IRI.
 pub fn link_declares_type(values: &[&str], target: &str) -> bool {
-    values.iter().flat_map(|v| v.split(',')).any(|link| {
-        let mut parts = link.split(';').map(str::trim);
-        let Some(uri) = parts.next() else {
-            return false;
-        };
-        let uri = uri.trim_start_matches('<').trim_end_matches('>');
-        uri == target
-            && parts.any(|p| {
-                p.split_once('=').is_some_and(|(k, v)| {
-                    k.trim().eq_ignore_ascii_case("rel")
-                        && v.trim()
-                            .trim_matches('"')
-                            .split_whitespace()
-                            .any(|r| r == "type")
+    link_targets(values, "type").any(|t| t == target)
+}
+
+/// The targets of the `Link` header values that have `rel` among their
+/// relation types, in order.
+pub fn link_targets<'a>(values: &'a [&'a str], rel: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+    values
+        .iter()
+        .flat_map(|v| v.split(','))
+        .filter_map(move |link| {
+            let mut parts = link.split(';').map(str::trim);
+            let uri = parts.next()?;
+            let uri = uri.strip_prefix('<')?.strip_suffix('>')?;
+            parts
+                .any(|p| {
+                    p.split_once('=').is_some_and(|(k, v)| {
+                        k.trim().eq_ignore_ascii_case("rel")
+                            && v.trim()
+                                .trim_matches('"')
+                                .split_whitespace()
+                                .any(|r| r == rel)
+                    })
                 })
-            })
-    })
+                .then_some(uri)
+        })
 }
 
 #[cfg(test)]
@@ -70,6 +78,21 @@ mod tests {
         let links = links("http://x/", &ResourcePath::parse("/a/").unwrap());
         assert!(links.iter().any(|l| l.contains("ldp#BasicContainer")));
         assert!(links.contains(&"<http://x/a/.acl>; rel=\"acl\"".to_owned()));
+    }
+
+    #[test]
+    fn link_targets_filter_by_relation() {
+        let values = [
+            "<http://a/t>; rel=\"https://w3id.org/shapetrees#TargetShapeTree\", <x>; rel=type",
+            "bare, <http://a/f>; rel=\"other https://w3id.org/shapetrees#FocusNode\"",
+        ];
+        let rel = "https://w3id.org/shapetrees#FocusNode";
+        assert_eq!(
+            link_targets(&values, rel).collect::<Vec<_>>(),
+            ["http://a/f"]
+        );
+        assert!(link_declares_type(&values, "x"));
+        assert!(!link_declares_type(&values, "http://a/t"));
     }
 
     #[test]

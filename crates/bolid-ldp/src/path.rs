@@ -32,6 +32,8 @@ const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
 pub const ACL_SUFFIX: &str = ".acl";
 /// Suffix that identifies a description resource (`describedby`).
 pub const META_SUFFIX: &str = ".meta";
+/// Name suffix of shape tree manager resources (Shape Trees §3.1).
+pub const SHAPETREE_SUFFIX: &str = ".shapetree";
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum PathError {
@@ -52,6 +54,21 @@ pub enum PathError {
 pub enum AuxiliaryKind {
     Acl,
     Description,
+    /// A shape tree manager.
+    ShapeTree,
+}
+
+impl AuxiliaryKind {
+    /// The name suffix of auxiliary resources of this kind.
+    pub fn suffix(self) -> &'static str {
+        match self {
+            Self::Acl => ACL_SUFFIX,
+            Self::Description => META_SUFFIX,
+            Self::ShapeTree => SHAPETREE_SUFFIX,
+        }
+    }
+
+    pub const ALL: [Self; 3] = [Self::Acl, Self::Description, Self::ShapeTree];
 }
 
 /// A decoded resource path. Segments never contain `/`.
@@ -167,13 +184,9 @@ impl ResourcePath {
             return None;
         }
         let name = self.name()?;
-        if name.ends_with(ACL_SUFFIX) {
-            Some(AuxiliaryKind::Acl)
-        } else if name.ends_with(META_SUFFIX) {
-            Some(AuxiliaryKind::Description)
-        } else {
-            None
-        }
+        AuxiliaryKind::ALL
+            .into_iter()
+            .find(|kind| name.ends_with(kind.suffix()))
     }
 
     /// The auxiliary resource of `kind` for this resource.
@@ -182,10 +195,7 @@ impl ResourcePath {
         if self.auxiliary_kind().is_some() {
             return None;
         }
-        let suffix = match kind {
-            AuxiliaryKind::Acl => ACL_SUFFIX,
-            AuxiliaryKind::Description => META_SUFFIX,
-        };
+        let suffix = kind.suffix();
         Some(if self.container {
             self.child(suffix, false)
         } else {
@@ -202,11 +212,7 @@ impl ResourcePath {
 
     /// The resource an auxiliary resource belongs to.
     pub fn subject_of_auxiliary(&self) -> Option<Self> {
-        let kind = self.auxiliary_kind()?;
-        let suffix = match kind {
-            AuxiliaryKind::Acl => ACL_SUFFIX,
-            AuxiliaryKind::Description => META_SUFFIX,
-        };
+        let suffix = self.auxiliary_kind()?.suffix();
         let name = self.name()?;
         if name == suffix {
             return self.parent();

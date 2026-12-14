@@ -94,7 +94,7 @@ impl<'a, S: AclStore + Sync> Acp<'a, S> {
                     public: all_if_control(access.public),
                 })
             }
-            (Some(AuxiliaryKind::Description), Some(subject)) => {
+            (Some(AuxiliaryKind::Description | AuxiliaryKind::ShapeTree), Some(subject)) => {
                 self.resource_access(&subject, who).await
             }
             _ => self.resource_access(path, who).await,
