@@ -72,8 +72,13 @@ elsewhere.
 ## Development environment
 
 With Nix, `nix-shell` gives you the pinned Rust toolchain (cargo, rustc,
-rustfmt, clippy, rust-analyzer) plus curl, jq and the Docker CLI used by the
-conformance scripts. Conformance runs still need a Docker daemon on the host.
+rustfmt, clippy, rust-analyzer) plus [`just`](https://just.systems/), curl, jq
+and the Docker CLI used by the conformance scripts. Conformance runs still need
+a Docker daemon on the host.
+
+Common commands are `just` recipes (run `just` to list them): `just check`
+runs formatting, clippy and the tests like CI, `just run '<WebID>'` starts a
+server, `just coverage` and `just conformance` run the CI's other jobs.
 
 ## Running the server
 
