@@ -44,7 +44,7 @@ Phases 6 to 9 each land as a separate crate behind a Cargo feature.
 
 | Path | What it is |
 | --- | --- |
-| `crates/bolid-server` | The `bolid` binary: axum app (`lib.rs`), LDP handlers (`ldp.rs`), authorization dispatch between WAC and ACP (`access.rs`), CORS middleware (`cors.rs`), config (`config.rs`), entry point (`main.rs`), change events (`changes.rs`), notification endpoints and Solid-PREP (`notify.rs`, feature `notifications`), shape tree managers and validation (`shapetrees.rs`, feature `shapetrees`), HTTP tests in `tests/` |
+| `crates/bolid-server` | The `bolid` binary: axum app (`lib.rs`), LDP handlers (`ldp.rs`), authorization dispatch between WAC and ACP (`access.rs`), owner profile and Type Index bootstrap (`profile.rs`), CORS middleware (`cors.rs`), config (`config.rs`), entry point (`main.rs`), change events (`changes.rs`), notification endpoints and Solid-PREP (`notify.rs`, feature `notifications`), shape tree managers and validation (`shapetrees.rs`, feature `shapetrees`), HTTP tests in `tests/` |
 | `crates/bolid-vocab` | IRI constants (`NamedNodeRef`) for the RDF vocabularies the specs use, declared with the `vocab!` macro |
 | `crates/bolid-ldp` | Solid/LDP semantics independent of HTTP framework and storage: `ResourcePath` (slash semantics, auxiliary `.acl`/`.meta`/`.shapetree` paths), `Link`/`Allow` headers, conditional requests, `Accept` negotiation (`accept::choose`), `Slug` sanitising, container triples |
 | `crates/bolid-rdf` | `Format` (the seven RDF syntaxes, strict media-type mapping) and `parse`/`serialize` of a `Document` (quads + prefixes) via `oxrdfio`. JSON-LD remote contexts are never fetched; `parse_with_contexts` takes contexts known in advance |
@@ -148,7 +148,12 @@ Refresh spec requirements (commit the diff, which means a spec changed):
   the root ACL cannot be deleted and must keep granting Control. No root ACL
   means everything is denied: `--owner` writes one at startup. Tests build
   pods with a public root ACL (`Pod::new`) or Alice's (`WacPod`;
-  `WacPod::open` takes a config, e.g. ACP with `bolid_acp::owner_acr`). Under
+  `WacPod::open` takes a config, e.g. ACP with `bolid_acp::owner_acr`).
+  When the owner's WebID is on the pod and `owner_issuer` is set, startup
+  (`profile.rs`) also writes the WebID profile (public), `/settings/` (owner
+  only: `prefs.ttl`, `privateTypeIndex.ttl`) and the public Type Index, never
+  overwriting a document; their ACLs or ACRs come from
+  `Authorizer::public_read_document` / `owner_document`. Under
   ACP the `.acl` auxiliary resources are Access Control Resources: they get
   `rel="type"` `acp:AccessControlResource` plus `acp:grant` and
   `acp:attribute` links instead of WAC's condition links. Tests build apps

@@ -32,6 +32,11 @@ pub struct Cli {
     #[arg(long, env = "BOLID_OWNER")]
     pub owner: Option<String>,
 
+    /// Solid-OIDC issuer the owner signs in with. Written as
+    /// `solid:oidcIssuer` in the owner's profile when the server creates it.
+    #[arg(long, env = "BOLID_OWNER_ISSUER")]
+    pub owner_issuer: Option<String>,
+
     /// Authorization system: Web Access Control or Access Control Policy.
     #[arg(long, env = "BOLID_ACCESS_SYSTEM", value_enum)]
     pub access_system: Option<AccessSystem>,
@@ -110,6 +115,11 @@ pub struct AccessConfig {
     /// root ACL is created at startup. Ignored once a root ACL exists. With
     /// ACP it is also the agent `acp:OwnerAgent` matches.
     pub owner: Option<String>,
+    /// Solid-OIDC issuer of the owner. When the owner's WebID is on this
+    /// pod and its profile document is missing at startup, the server
+    /// writes the profile, preferences and Type Indexes, with this issuer
+    /// as `solid:oidcIssuer`.
+    pub owner_issuer: Option<String>,
     /// The authorization system.
     pub system: AccessSystem,
     /// Apply WAC's Web Origin Authorization: requests from a browser
@@ -208,6 +218,9 @@ impl Config {
         }
         if let Some(owner) = &cli.owner {
             config.access.owner = Some(owner.clone());
+        }
+        if let Some(issuer) = &cli.owner_issuer {
+            config.access.owner_issuer = Some(issuer.clone());
         }
         if let Some(system) = cli.access_system {
             config.access.system = system;
@@ -339,10 +352,20 @@ mod tests {
             Some("https://a.example/#me")
         );
         assert!(config.access.strict_origin);
-        let config = Config::load(&cli(&["--owner", "https://b.example/#me"])).unwrap();
+        let config = Config::load(&cli(&[
+            "--owner",
+            "https://b.example/#me",
+            "--owner-issuer",
+            "https://idp.example/",
+        ]))
+        .unwrap();
         assert_eq!(
             config.access.owner.as_deref(),
             Some("https://b.example/#me")
+        );
+        assert_eq!(
+            config.access.owner_issuer.as_deref(),
+            Some("https://idp.example/")
         );
         assert!(!config.access.strict_origin);
     }

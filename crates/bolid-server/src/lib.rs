@@ -13,6 +13,7 @@ mod cors;
 mod ldp;
 #[cfg(feature = "notifications")]
 mod notify;
+mod profile;
 #[cfg(feature = "shapetrees")]
 mod shapetrees;
 mod wac;
@@ -120,10 +121,19 @@ pub async fn open_store(config: &Config) -> anyhow::Result<Arc<FsStore>> {
 }
 
 /// Prepares a store for serving: writes the root ACL (or ACR) for the
-/// configured owner if the pod has none.
+/// configured owner if the pod has none and, when the owner's WebID is on
+/// this pod, the owner's profile and Type Indexes if they are missing.
 pub async fn bootstrap(config: &Config, store: &FsStore) -> anyhow::Result<()> {
     let access = access::Authorizer::new(&config.access);
-    wac::bootstrap(store, &access, config.access.owner.as_deref()).await
+    wac::bootstrap(store, &access, config.access.owner.as_deref()).await?;
+    if let Some(webid) = &config.access.owner {
+        let owner = profile::Owner {
+            webid,
+            issuer: config.access.owner_issuer.as_deref(),
+        };
+        profile::bootstrap(store, &access, &config.server.base_url, &owner).await?;
+    }
+    Ok(())
 }
 
 /// Initialises the global `tracing` subscriber from the configuration.

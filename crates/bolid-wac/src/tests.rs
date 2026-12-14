@@ -325,3 +325,23 @@ fn owner_acl_rejects_non_iris() {
     assert!(owner_acl("not an iri").is_none());
     assert!(owner_acl("https://a.example/#me> <x").is_none());
 }
+
+#[tokio::test]
+async fn public_read_acl_lets_everyone_read_one_document() {
+    let card = format!("{BASE}profile/card");
+    let docs = owner_root().with("/profile/card.acl", &public_read_acl(ALICE, &card).unwrap());
+    let a = access(&docs, "/profile/card", bob()).await;
+    assert_eq!(a.user, Modes::READ);
+    assert_eq!(a.public, Modes::READ);
+    assert_eq!(
+        access(&docs, "/profile/card", alice()).await.user,
+        Modes::ALL
+    );
+    // Nothing else in the container is opened.
+    assert_eq!(
+        access(&docs, "/profile/other", bob()).await.user,
+        Modes::NONE
+    );
+    assert!(public_read_acl("not an iri", &card).is_none());
+    assert!(public_read_acl(ALICE, "card").is_none());
+}
