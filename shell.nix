@@ -4,8 +4,8 @@
 #   nix-shell --run 'cargo test --workspace'
 #
 # Gives you everything CI uses: the Rust toolchain (cargo, rustc, rustfmt,
-# clippy, rust-analyzer) and the tools the conformance and spec scripts call
-# (bash, curl, jq, docker CLI). Conformance runs also need a Docker daemon,
+# clippy, rust-analyzer), `just` for the justfile recipes, and the tools the
+# conformance and spec scripts call (bash, curl, jq, docker CLI). Conformance runs also need a Docker daemon,
 # which Nix cannot provide: run it from your system.
 #
 # nixpkgs is pinned so everyone gets the same toolchain. To bump it, pick a
@@ -27,6 +27,9 @@ pkgs.mkShell {
     rustfmt
     clippy
     rust-analyzer
+
+    # justfile recipes
+    just
 
     # conformance/run.sh, conformance/create-users.sh, spec/update-requirements.sh
     bashInteractive

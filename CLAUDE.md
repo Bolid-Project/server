@@ -57,13 +57,14 @@ Phases 6 to 9 each land as a separate crate behind a Cargo feature.
 | `crates/bolid-notifications` | Solid Notifications and Solid-PREP independent of HTTP: `ChannelType` (the five 2023 channel types), `SubscriptionRequest::parse` (415/422 rules), `Event` (Activity Streams messages), the `Notifications` hub (`publish`, `subscribe`, `stream`, `remove`; channels in memory, push channels delivered by a task), and `prep` (Accept-Events negotiation, multipart framing). Reads topics through the `Topics` trait (WAC Read, current ETag) and pushes through `Deliver` |
 | `crates/bolid-storage` | `FsStore`: containers are directories, documents are files; names are percent-encoded and metadata sits in `!meta` sidecars (`!` never appears in an encoded name); atomic writes |
 | `crates/bolid-spec` | CLI that extracts spec requirements from RDFa and checks harness EARL reports against them |
+| `justfile` | The development commands below as [`just`](https://just.systems/) recipes |
 | `spec/specs.txt` | The specs we track, one `<name> <IRI>` per line |
 | `spec/requirements/` | Extracted requirement snapshots (generated, committed) |
 | `spec/status.ttl` | Our status per requirement: `bolid:Implemented` / `bolid:NotApplicable` (default is planned) |
 | `conformance/` | Scripts and config for the Solid Conformance Test Harness (CTH) |
 | `conformance/expected-pass.txt` | CTH test cases that pass and must keep passing |
 | `bolid.example.toml` | Example configuration file |
-| `shell.nix` | Pinned Nix dev shell: Rust toolchain plus curl, jq and the Docker CLI |
+| `shell.nix` | Pinned Nix dev shell: Rust toolchain plus just, curl, jq and the Docker CLI |
 
 Keep spec logic in library crates and keep `bolid-server` a thin HTTP layer.
 
@@ -73,49 +74,40 @@ With Nix, run `nix-shell` first (or `nix-shell --run '<cmd>'`) to get the
 pinned toolchain and script dependencies. To bump it, update the nixpkgs `rev`
 and `sha256` in `shell.nix`.
 
-Run these before every commit; CI runs the same ones with `RUSTFLAGS=-D warnings`.
+The commands are [`just`](https://just.systems/) recipes in `justfile`
+(`just` lists them). Keep the justfile and this section in sync.
+
+Run these before every commit (`just fmt check`); CI runs the same ones with
+`RUSTFLAGS=-D warnings`.
 
 ```sh
-cargo fmt --all
-cargo clippy --workspace --all-targets -- -D warnings
-cargo clippy -p bolid-server --all-targets --no-default-features -- -D warnings
-cargo clippy -p bolid-server --all-targets --no-default-features --features acp -- -D warnings
-cargo clippy -p bolid-server --all-targets --no-default-features --features shapetrees -- -D warnings
-cargo test --workspace
+just fmt        # cargo fmt --all
+just clippy     # workspace, then bolid-server with no optional feature and with each one alone
+just test       # cargo test --workspace (or cargo test <args>: just test -p bolid-wac)
 ```
 
 Coverage (the CI `Code coverage` job fails under 80% line coverage; never
 lower the threshold, add tests instead):
 
 ```sh
-cargo llvm-cov --workspace --summary-only   # needs cargo-llvm-cov + llvm-tools-preview
+just coverage   # needs cargo-llvm-cov + llvm-tools-preview
 ```
 
 Run the server:
 
 ```sh
-cargo run -p bolid-server -- --bind 127.0.0.1:3000 --base-url http://localhost:3000/ --storage-root ./data --owner '<your WebID>'
+just run '<your WebID>'   # http://localhost:3000/, storage in ./data
 ```
 
 Config precedence: defaults, then the TOML file from `--config`, then flags or
 `BOLID_*` environment variables.
 
-Conformance (needs Docker, `curl`, `jq`):
-
-```sh
-cargo build --release -p bolid-server -p bolid-spec
-mkdir -p data/test
-target/release/bolid --storage-root data --owner 'http://localhost:3001/alice/profile/card#me' &
-conformance/run.sh
-target/release/bolid-spec check --requirements spec/requirements/*.ttl --report reports/report.ttl
-```
+Conformance (needs Docker, `curl`, `jq`): `just conformance` builds a release
+server, starts it with Alice as owner and `/test/` created, runs
+`conformance/run.sh` and checks the report with `bolid-spec check`.
 
 Refresh spec requirements (commit the diff, which means a spec changed):
-
-```sh
-cargo build -p bolid-spec
-spec/update-requirements.sh target/debug/bolid-spec
-```
+`just requirements`.
 
 ## Conventions
 
