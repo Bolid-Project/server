@@ -1,0 +1,15 @@
+[package]
+name = "bolid-did"
+description = "The Solid DID method: did:solid identifiers, URL mapping and DID document validation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+bolid-rdf.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

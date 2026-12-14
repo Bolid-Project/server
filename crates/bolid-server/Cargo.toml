@@ -11,7 +11,7 @@ name = "bolid"
 path = "src/main.rs"
 
 [features]
-default = ["notifications", "acp", "httpsig", "shapetrees"]
+default = ["notifications", "acp", "httpsig", "shapetrees", "did"]
 # Solid Notifications Protocol (all 2023 channel types) and Solid-PREP.
 notifications = ["dep:bolid-notifications", "dep:futures-util", "dep:reqwest", "dep:serde_json"]
 # Access Control Policy as an alternative to WAC (`[access] system = "acp"`).
@@ -20,12 +20,15 @@ acp = ["dep:bolid-acp"]
 httpsig = ["dep:bolid-httpsig"]
 # Shape Trees: managers, planting and validation of managed resources.
 shapetrees = ["dep:bolid-shapetrees"]
+# The Solid DID method: DID documents (`application/did+ld+json`) are validated on write.
+did = ["dep:bolid-did"]
 
 [dependencies]
 anyhow.workspace = true
 axum.workspace = true
 bolid-acp = { workspace = true, optional = true }
 bolid-auth.workspace = true
+bolid-did = { workspace = true, optional = true }
 bolid-httpsig = { workspace = true, optional = true }
 bolid-ldp.workspace = true
 bolid-notifications = { workspace = true, optional = true }
