@@ -1,0 +1,10 @@
+# ShEx for the Solid ERP GSP document (https://solid.github.io/erp/gsp.html).
+# The GSP shape itself is still TBD in the spec: this only requires the type
+# and allows the private document link.
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX dfc-b: <https://github.com/datafoodconsortium/ontology/releases/latest/download/DFC_BusinessOntology.owl#>
+
+<#Enterprise> EXTRA a {
+  a [dfc-b:Enterprise] ;
+  rdfs:seeAlso IRI *
+}

@@ -123,3 +123,9 @@ ldnc:notification-receiver-notification-message-data-model bolid:status bolid:No
 # them; crates/bolid-shapetrees and crates/bolid-server/tests/shapetrees.rs
 # cover them. SAI's server side is Shape Trees plus WAC/ACP; its
 # Authorization Agent is a separate service and out of scope for a pod.
+
+# Phase 9: the Solid DID method (feature `did`) and app-level fixtures for
+# Solid Chat and Solid ERP (fixtures/apps/). None of these specs publishes
+# machine-readable requirements and the CTH has no suite for them;
+# crates/bolid-did, crates/bolid-server/tests/did.rs and
+# crates/bolid-server/tests/apps.rs cover them.

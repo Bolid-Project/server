@@ -313,9 +313,29 @@ fn variant_etag(stored: &str, format: Format) -> String {
 /// Rejects RDF bodies that do not parse. Other media types are stored as
 /// opaque bytes.
 fn check_rdf(content_type: &str, body: &[u8], iri: &str) -> Option<Response> {
+    #[cfg(feature = "did")]
+    if bolid_did::is_did_media_type(content_type) {
+        return check_did_document(body, iri);
+    }
     let format = Format::from_media_type(content_type)?;
     let e = bolid_rdf::parse(body, format, iri).err()?;
     Some(error(StatusCode::BAD_REQUEST, &e.to_string()))
+}
+
+/// did:solid Create and Update: a DID document must be valid for the DID
+/// its URL maps to. It is stored as written and served as
+/// `application/did+ld+json`.
+#[cfg(feature = "did")]
+fn check_did_document(body: &[u8], iri: &str) -> Option<Response> {
+    match bolid_did::validate(body, iri) {
+        Ok(_) => None,
+        Err(e @ bolid_did::DidError::Syntax(_)) => {
+            Some(error(StatusCode::BAD_REQUEST, &e.to_string()))
+        }
+        Err(e @ bolid_did::DidError::Invalid(_)) => {
+            Some(error(StatusCode::UNPROCESSABLE_ENTITY, &e.to_string()))
+        }
+    }
 }
 
 async fn put(

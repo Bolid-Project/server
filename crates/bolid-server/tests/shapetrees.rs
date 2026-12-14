@@ -291,12 +291,40 @@ async fn members_of_managed_containers_are_validated() {
     let manager = text(pod.get("/projects/files/a.png.shapetree").await).await;
     assert!(manager.contains(&format!("{BASE}projects/.shapetree#ln1")));
 
-    // Intermediate containers would escape validation.
+    // Intermediate containers are validated too.
     let r = pod
         .put("/projects/new/deep.ttl", "text/turtle", PROJECT)
         .await;
     assert_eq!(r.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(text(r).await.contains("one at a time"));
+    assert_eq!(
+        pod.get("/projects/new/").await.status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn implicit_intermediate_containers_are_assigned() {
+    let pod = Pod::new().await;
+    pod.put("/projects/", "text/turtle", "").await;
+    pod.plant("/projects/", "projects").await;
+    let r = pod
+        .put("/projects/files/spec.pdf", "application/pdf", "pdf")
+        .await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let manager = text(pod.get("/projects/files/.shapetree").await).await;
+    assert!(manager.contains("#folder"), "{manager}");
+    let manager = text(pod.get("/projects/files/spec.pdf.shapetree").await).await;
+    assert!(manager.contains("#attachment"), "{manager}");
+    // A PDF where only containers fit.
+    let r = pod
+        .put("/projects/files/x/y.pdf", "application/pdf", "pdf")
+        .await;
+    assert_eq!(r.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Below an unmanaged level nothing is checked.
+    pod.put("/free/", "text/turtle", "").await;
+    let r = pod.put("/free/a/b.ttl", "text/turtle", NOT_A_PROJECT).await;
+    assert_eq!(r.status(), StatusCode::CREATED);
 }
 
 // The TargetShapeTree and FocusNode links narrow validation.

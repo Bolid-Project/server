@@ -11,8 +11,8 @@
 //!   Resource* with the `TargetShapeTree` and `FocusNode` request links and
 //!   assigns the result (§4.4); updating a managed resource validates it
 //!   against every assignment (§4.5). Failures are 422.
-//! - Containers inside a managed hierarchy must be created one at a time,
-//!   so that each one is validated.
+//! - Containers a write creates implicitly inside a managed hierarchy are
+//!   validated and assigned like explicitly created ones.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -334,38 +334,35 @@ async fn update(state: &AppState, path: &ResourcePath, new: New) -> Result<(), F
 }
 
 /// Create Managed Instance: a new member of a managed container must
-/// conform to one of the shape trees it `st:contains`.
+/// conform to one of the shape trees it `st:contains`. Containers the
+/// write creates implicitly are validated (and assigned) the same way, from
+/// the nearest existing ancestor down.
 async fn create(
     state: &AppState,
     path: &ResourcePath,
     new: New,
     request: &HeaderMap,
 ) -> Result<Pending, Failure> {
-    let Some(parent) = path.parent() else {
-        return Ok(Pending::default());
-    };
-    if state.store.get(&parent).await?.is_none() {
-        // The write would create intermediate containers, which would
-        // escape validation if the hierarchy is managed.
-        for ancestor in parent.ancestors().iter().rev() {
-            if state.store.get(ancestor).await?.is_some() {
-                if stored_manager(state, ancestor).await?.is_some() {
-                    return Err(rejected(
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        format!(
-                            "{} is managed by shape trees: create its containers one at a time",
-                            ancestor.to_iri(&state.base_url)
-                        ),
-                    ));
-                }
-                break;
-            }
+    let mut pending = Pending::default();
+    let ancestors = path.ancestors();
+    // The containers to create, nearest the root first.
+    let mut missing = Vec::new();
+    let mut existing = None;
+    for ancestor in ancestors.iter().rev() {
+        if state.store.get(ancestor).await?.is_some() {
+            existing = Some(ancestor);
+            break;
         }
-        return Ok(Pending::default());
+        missing.push(ancestor.clone());
     }
-    let Some(parent_manager) = stored_manager(state, &parent).await? else {
-        return Ok(Pending::default());
+    let Some(existing) = existing else {
+        return Ok(pending);
     };
+    let Some(mut parent) = stored_manager(state, existing).await? else {
+        return Ok(pending);
+    };
+    missing.reverse();
+
     let links: Vec<&str> = request
         .get_all(header::LINK)
         .iter()
@@ -373,31 +370,45 @@ async fn create(
         .collect();
     let target = ldp_headers::link_targets(&links, st::TARGET_SHAPE_TREE.as_str()).next();
     let focus = ldp_headers::link_targets(&links, st::FOCUS_NODE_LINK.as_str()).next();
-
-    let content = Content::new(state, path, new).await?;
     let loader = loader(state);
     let mut resolver = Resolver::new(&loader);
-    let manager_iri = manager_iri(state, path);
-    let mut manager = Manager::default();
-    for a in &parent_manager.assignments {
-        if let Some(v) = resolver
-            .validate_contained(&a.assigns, content.candidate(path), target, focus)
-            .await
-            .map_err(reject)?
-        {
-            manager.assignments.push(Assignment {
-                iri: manager.new_assignment_iri(&manager_iri),
-                assigns: v.tree,
-                manages: path.to_iri(&state.base_url),
-                root: a.root.clone(),
-                focus: v.focus,
-                shape: v.shape,
-            });
+
+    let mut new = Some(new);
+    let steps = missing.into_iter().chain(std::iter::once(path.clone()));
+    for step in steps {
+        let last = step == *path;
+        let content = match new.take() {
+            Some(new) if last => Content::new(state, &step, new).await?,
+            other => {
+                new = other;
+                Content::container(state, &step).await?
+            }
+        };
+        let (target, focus) = if last { (target, focus) } else { (None, None) };
+        let manager_iri = manager_iri(state, &step);
+        let mut manager = Manager::default();
+        for a in &parent.assignments {
+            if let Some(v) = resolver
+                .validate_contained(&a.assigns, content.candidate(&step), target, focus)
+                .await
+                .map_err(reject)?
+            {
+                manager.assignments.push(Assignment {
+                    iri: manager.new_assignment_iri(&manager_iri),
+                    assigns: v.tree,
+                    manages: step.to_iri(&state.base_url),
+                    root: a.root.clone(),
+                    focus: v.focus,
+                    shape: v.shape,
+                });
+            }
         }
-    }
-    let mut pending = Pending::default();
-    if !manager.assignments.is_empty() {
-        pending.managers.insert(path.clone(), manager);
+        if manager.assignments.is_empty() {
+            // Below here nothing is managed.
+            break;
+        }
+        pending.managers.insert(step, manager.clone());
+        parent = manager;
     }
     Ok(pending)
 }

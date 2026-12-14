@@ -1,0 +1,30 @@
+# Shape trees for a Solid Chat channel (https://solid.github.io/chat/):
+# a LongChat folder holding `index.ttl` and YYYY/MM/DD/chat.ttl day files.
+@prefix st: <https://w3id.org/shapetrees#>.
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#>.
+
+<#chat> a st:ShapeTree;
+    st:expectsType st:Container;
+    st:contains <#index>, <#year>.
+
+<#index> a st:ShapeTree;
+    st:expectsType st:Resource;
+    rdfs:label "index.ttl";
+    st:shape <chat.shex#LongChat>.
+
+<#year> a st:ShapeTree;
+    st:expectsType st:Container;
+    st:contains <#month>.
+
+<#month> a st:ShapeTree;
+    st:expectsType st:Container;
+    st:contains <#day>.
+
+<#day> a st:ShapeTree;
+    st:expectsType st:Container;
+    st:contains <#dayFile>.
+
+<#dayFile> a st:ShapeTree;
+    st:expectsType st:Resource;
+    rdfs:label "chat.ttl";
+    st:shape <chat.shex#ChatDay>.

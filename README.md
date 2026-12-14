@@ -4,9 +4,9 @@ A [Solid](https://solidproject.org/) pod server written in Rust.
 
 The goal is to cover every specification on [solidproject.org/TR](https://solidproject.org/TR/),
 delivered in phases, with the official conformance tests running on every commit.
-This is **phase 8**: LDP over the filesystem with RDF content negotiation,
+This is **phase 9**, the last of the plan: LDP over the filesystem with RDF content negotiation,
 PATCH, Solid-OIDC and HttpSig authentication, Web Access Control or Access
-Control Policy, notifications and Shape Trees. You can create, read, replace and delete
+Control Policy, notifications, Shape Trees and the Solid DID method. You can create, read, replace and delete
 resources and containers. RDF documents (Turtle, JSON-LD, N-Triples, N-Quads,
 TriG, N3, RDF/XML) are checked for syntax on write, can be read back in any of
 those formats through `Accept`, and can be patched with N3 Patch or SPARQL
@@ -49,6 +49,18 @@ anything else are refused. This is the server side of
 [SAI](https://solidproject.org/TR/sai), whose Authorization Agent runs
 elsewhere.
 
+Pods also host [`did:solid`](https://solid.github.io/did-method-solid/) DID
+documents (feature `did`, on by default): a PUT of an
+`application/did+ld+json` body to `https://pod.example/alice/did` must describe
+`did:solid:pod.example:alice:did`, start its `@context` with the DID Core
+context and use DID Core properties only; it is then served back as written,
+replaced by the next PUT and deactivated by DELETE.
+
+[`fixtures/apps/`](fixtures/apps/) holds shape trees for the app-level specs
+([Solid Chat](https://solid.github.io/chat/) and
+[Solid ERP](https://solid.github.io/erp/)): plant one on an app's folder and
+the pod keeps the app's data in the shape the spec describes.
+
 ## Layout
 
 | Path | What it is |
@@ -59,6 +71,7 @@ elsewhere.
 | `crates/bolid-auth` | Solid-OIDC authentication: DPoP-bound access tokens, DPoP proofs, WebID issuer checks |
 | `crates/bolid-acp` | Access Control Policy: effective policies, matchers, granted modes |
 | `crates/bolid-httpsig` | HttpSig authentication: HTTP Message Signatures with `keyid` URLs |
+| `crates/bolid-did` | The Solid DID method: `did:solid` identifiers, URL mapping and DID document validation |
 | `crates/bolid-shapetrees` | Shape Trees: shape tree documents, managers, a ShExC subset and the validation algorithms |
 | `crates/bolid-wac` | Web Access Control: effective ACL, Authorization matching, access modes |
 | `crates/bolid-notifications` | Notification channels, subscription requests, the event hub and Solid-PREP framing |
